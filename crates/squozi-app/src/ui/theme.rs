@@ -1,0 +1,390 @@
+//! Design tokens (`docs/DESIGN_SYSTEM.md`) resolved into `gpui-ce` colors.
+//!
+//! All palette data comes from `squozi-core`; this module only converts it into
+//! [`gpui::Rgba`] values and derives the glass material tokens from [`GlassParams`].
+
+use std::sync::Arc;
+
+use gpui::{FontFeatures, Rgba, linear_color_stop, linear_gradient, rgb_to_hsla};
+use squozi_core::{AccentColor, CanvasTone, GlassParams, ResolvedTheme, RgbaColor, SurfacePalette};
+
+pub const FONT_UI: &str = "Inter";
+pub const FONT_NUMERIC: &str = "Inter";
+
+/// OpenType tabular numerals (`tnum=1`) so numeric readouts align cleanly in `Inter`.
+#[must_use]
+pub fn tabular_nums() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
+}
+
+/// Radii tokens in logical px.
+pub const RADIUS_CARD: f32 = 12.0;
+pub const RADIUS_ITEM: f32 = 10.0;
+pub const RADIUS_CONTROL: f32 = 8.0;
+pub const RADIUS_BADGE: f32 = 6.0;
+/// macOS-style continuous squircle smoothing for the main glass cards.
+pub const CARD_SMOOTHING: f32 = 0.6;
+/// Preview Floating Pills never blur beyond this radius (Intel Iris Xe budget).
+pub const PILL_BLUR_MAX: f32 = 24.0;
+
+/// Builds a [`Rgba`] from 8-bit channels and a float alpha.
+#[must_use]
+pub fn color(r: u8, g: u8, b: u8, a: f32) -> Rgba {
+    Rgba::new(
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        a.clamp(0.0, 1.0),
+    )
+}
+
+/// Converts a `squozi-core` token into a `gpui-ce` color.
+#[must_use]
+pub fn from_core(c: RgbaColor) -> Rgba {
+    color(c.r, c.g, c.b, f32::from(c.a) / 255.0)
+}
+
+/// Returns `c` with its alpha replaced by `alpha`.
+#[must_use]
+pub fn with_alpha(c: Rgba, alpha: f32) -> Rgba {
+    Rgba::new(c.red, c.green, c.blue, alpha.clamp(0.0, 1.0))
+}
+
+/// Fully transparent color used for invisible-but-reserved borders (zero layout shift).
+#[must_use]
+pub fn transparent() -> Rgba {
+    Rgba::new(0.0, 0.0, 0.0, 0.0)
+}
+
+/// Fully resolved token set for one `(theme, accent, canvas tone, glass)` combination.
+#[derive(Debug, Clone)]
+pub struct Theme {
+    /// `true` only when `BackdropStatus::is_glass_active()`.
+    pub effective_glass: bool,
+    pub glass: GlassParams,
+
+    pub canvas_bg: Rgba,
+    pub glass_tint_top: Rgba,
+    pub glass_tint_bottom: Rgba,
+    pub glass_fallback_bg: Rgba,
+    pub surface_opaque: Rgba,
+    pub surface_control: Rgba,
+    pub surface_subtle: Rgba,
+    pub surface_hover: Rgba,
+    pub surface_pressed: Rgba,
+    pub queue_row_hover: Rgba,
+    pub preview_stage_bg: Rgba,
+
+    pub glass_rim: Rgba,
+    pub specular_top: Rgba,
+    pub shadow_lift: Rgba,
+    pub shadow_contact: Rgba,
+
+    pub pill_bg: Rgba,
+    pub pill_border: Rgba,
+    pub pill_shadow: Rgba,
+
+    pub glass_btn_bg: Rgba,
+    pub glass_btn_hover: Rgba,
+    pub glass_btn_pressed: Rgba,
+    pub glass_btn_border: Rgba,
+    pub glass_btn_shadow: Rgba,
+
+    pub text_primary: Rgba,
+    pub text_secondary: Rgba,
+    pub text_muted: Rgba,
+    pub border_hairline: Rgba,
+    pub border_control: Rgba,
+
+    pub accent_core: Rgba,
+    pub cta_fill: Rgba,
+    pub on_accent: Rgba,
+    pub accent_soft_tint: Rgba,
+    pub accent_border_tint: Rgba,
+
+    pub status_saved: Rgba,
+    pub status_saved_pill: Rgba,
+    pub status_optimized: Rgba,
+    pub status_optimized_pill: Rgba,
+    pub status_warning: Rgba,
+}
+
+impl Theme {
+    #[must_use]
+    pub fn new(
+        resolved: ResolvedTheme,
+        accent: AccentColor,
+        canvas_tone: CanvasTone,
+        effective_glass: bool,
+        glass: GlassParams,
+    ) -> Self {
+        let glass = glass.clamped();
+        let dark = resolved.is_dark();
+        let surface = SurfacePalette::for_theme(resolved);
+        let ap = accent.palette(resolved);
+        let opacity_scale = glass.glass_opacity / 0.72;
+        let rim_scale = glass.specular_rim / 0.92;
+        let lift = glass.shadow_lift;
+
+        let (tint_top, tint_bottom) = if dark {
+            (
+                color(0x24, 0x29, 0x34, (0.66 * opacity_scale).clamp(0.08, 0.94)),
+                color(0x16, 0x19, 0x21, (0.56 * opacity_scale).clamp(0.05, 0.90)),
+            )
+        } else {
+            (
+                color(255, 255, 255, (0.80 * opacity_scale).clamp(0.08, 0.96)),
+                color(255, 255, 255, (0.62 * opacity_scale).clamp(0.05, 0.90)),
+            )
+        };
+        let (rim, specular, sh_lift, sh_contact) = if dark {
+            (
+                color(255, 255, 255, (0.16 * rim_scale).clamp(0.015, 0.40)),
+                color(255, 255, 255, (0.20 * rim_scale).clamp(0.015, 0.45)),
+                color(0, 0, 0, (0.46 * lift).clamp(0.0, 0.85)),
+                color(0, 0, 0, (0.36 * lift).clamp(0.0, 0.75)),
+            )
+        } else {
+            (
+                color(255, 255, 255, (0.92 * rim_scale).clamp(0.08, 1.0)),
+                color(255, 255, 255, (0.95 * rim_scale).clamp(0.05, 1.0)),
+                color(15, 23, 42, (0.08 * lift).clamp(0.0, 0.35)),
+                color(15, 23, 42, (0.08 * lift).clamp(0.0, 0.35)),
+            )
+        };
+
+        let border_hairline = from_core(surface.border_hairline);
+        let (pill_glass, pill_fallback, pill_glass_border, pill_shadow) = if dark {
+            (
+                color(0x14, 0x16, 0x1C, 0.38),
+                color(0x1C, 0x20, 0x28, 0.96),
+                color(255, 255, 255, 0.16),
+                // Outset shadows also tint the pill interior (no interior knock-out in
+                // `gpui-ce`), so pills use a reduced shadow alpha.
+                color(0, 0, 0, 0.32),
+            )
+        } else {
+            (
+                color(255, 255, 255, 0.34),
+                color(255, 255, 255, 0.96),
+                color(255, 255, 255, 0.75),
+                color(15, 23, 42, 0.10),
+            )
+        };
+
+        let (saved, saved_pill, optimized, optimized_pill, warning) = if dark {
+            (
+                color(0x34, 0xD3, 0x99, 1.0),
+                color(0x34, 0xD3, 0x99, 0.14),
+                color(0x38, 0xBD, 0xF8, 1.0),
+                color(0x38, 0xBD, 0xF8, 0.14),
+                color(0xFB, 0xBF, 0x24, 1.0),
+            )
+        } else {
+            (
+                color(0x04, 0x78, 0x57, 1.0),
+                color(0x04, 0x78, 0x57, 0.10),
+                color(0x03, 0x69, 0xA1, 1.0),
+                color(0x03, 0x69, 0xA1, 0.10),
+                color(0xB4, 0x53, 0x09, 1.0),
+            )
+        };
+
+        let (gbtn_bg, gbtn_hover, gbtn_pressed, gbtn_border, gbtn_shadow) = if effective_glass {
+            if dark {
+                (
+                    color(255, 255, 255, 0.085),
+                    color(255, 255, 255, 0.145),
+                    color(255, 255, 255, 0.195),
+                    color(255, 255, 255, 0.16),
+                    color(0, 0, 0, 0.28),
+                )
+            } else {
+                (
+                    color(255, 255, 255, 0.62),
+                    color(255, 255, 255, 0.84),
+                    color(255, 255, 255, 0.94),
+                    color(255, 255, 255, 0.82),
+                    color(15, 23, 42, 0.08),
+                )
+            }
+        } else if dark {
+            (
+                from_core(surface.surface_control),
+                color(0x2B, 0x31, 0x3E, 1.0),
+                color(0x32, 0x39, 0x48, 1.0),
+                from_core(surface.border_control),
+                color(0, 0, 0, 0.24),
+            )
+        } else {
+            (
+                from_core(surface.surface_control),
+                color(0xF6, 0xF8, 0xFB, 1.0),
+                color(0xEB, 0xEF, 0xF5, 1.0),
+                from_core(surface.border_control),
+                color(15, 23, 42, 0.06),
+            )
+        };
+
+        let accent_core = from_core(ap.core);
+        Self {
+            effective_glass,
+            glass,
+            canvas_bg: from_core(canvas_tone.base_canvas_bg(resolved)),
+            glass_tint_top: tint_top,
+            glass_tint_bottom: tint_bottom,
+            glass_fallback_bg: from_core(surface.glass_fallback_bg),
+            surface_opaque: from_core(surface.surface_opaque),
+            surface_control: from_core(surface.surface_control),
+            surface_subtle: from_core(surface.surface_subtle),
+            surface_hover: if dark {
+                color(255, 255, 255, 0.078)
+            } else {
+                color(15, 23, 42, 0.055)
+            },
+            surface_pressed: if dark {
+                color(255, 255, 255, 0.125)
+            } else {
+                color(15, 23, 42, 0.094)
+            },
+            queue_row_hover: if dark {
+                color(255, 255, 255, 0.039)
+            } else {
+                color(15, 23, 42, 0.039)
+            },
+            preview_stage_bg: from_core(surface.preview_stage_bg),
+            glass_rim: rim,
+            specular_top: specular,
+            shadow_lift: sh_lift,
+            shadow_contact: sh_contact,
+            pill_bg: if effective_glass {
+                pill_glass
+            } else {
+                pill_fallback
+            },
+            pill_border: if effective_glass {
+                pill_glass_border
+            } else {
+                border_hairline
+            },
+            pill_shadow,
+            glass_btn_bg: gbtn_bg,
+            glass_btn_hover: gbtn_hover,
+            glass_btn_pressed: gbtn_pressed,
+            glass_btn_border: gbtn_border,
+            glass_btn_shadow: gbtn_shadow,
+            text_primary: from_core(surface.text_primary),
+            text_secondary: from_core(surface.text_secondary),
+            text_muted: from_core(surface.text_muted),
+            border_hairline,
+            border_control: from_core(surface.border_control),
+            accent_core,
+            cta_fill: from_core(ap.cta_fill),
+            on_accent: from_core(ap.on_accent),
+            accent_soft_tint: from_core(ap.soft_tint),
+            accent_border_tint: with_alpha(accent_core, 0.24),
+            status_saved: saved,
+            status_saved_pill: saved_pill,
+            status_optimized: optimized,
+            status_optimized_pill: optimized_pill,
+            status_warning: warning,
+        }
+    }
+
+    /// Backdrop blur radius (logical px) for the two main cards; `0` in fallback.
+    #[must_use]
+    pub fn card_blur(&self) -> f32 {
+        if self.effective_glass {
+            self.glass.blur_sigma
+        } else {
+            0.0
+        }
+    }
+
+    /// Backdrop blur radius (logical px) for Preview Floating Pills (clamped `<= 24px`).
+    #[must_use]
+    pub fn pill_blur(&self) -> f32 {
+        if self.effective_glass {
+            self.glass.blur_sigma.min(PILL_BLUR_MAX)
+        } else {
+            0.0
+        }
+    }
+
+    /// Vertical frosted sheen (`top brighter -> bottom more translucent`).
+    #[must_use]
+    pub fn sheen(&self) -> gpui::Background {
+        linear_gradient(
+            180.0,
+            linear_color_stop(rgb_to_hsla(self.glass_tint_top), 0.0),
+            linear_color_stop(rgb_to_hsla(self.glass_tint_bottom), 1.0),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn theme(dark: bool, glass: bool, blur: f32) -> Theme {
+        Theme::new(
+            if dark {
+                ResolvedTheme::Dark
+            } else {
+                ResolvedTheme::Light
+            },
+            AccentColor::Teal,
+            CanvasTone::DeepTinted,
+            glass,
+            GlassParams {
+                blur_sigma: blur,
+                ..GlassParams::default()
+            },
+        )
+    }
+
+    #[test]
+    fn blur_radii_follow_glass_state_and_pill_clamp() {
+        assert_eq!(theme(false, true, 40.0).card_blur(), 40.0);
+        assert_eq!(theme(false, true, 40.0).pill_blur(), PILL_BLUR_MAX);
+        assert_eq!(theme(false, true, 10.0).pill_blur(), 10.0);
+        assert_eq!(theme(true, false, 40.0).card_blur(), 0.0);
+        assert_eq!(theme(true, false, 40.0).pill_blur(), 0.0);
+    }
+
+    #[test]
+    fn glass_opacity_and_presets_scale_sheen_and_shadow_lift() {
+        use squozi_core::SurfaceStyle;
+
+        let transparent = Theme::new(
+            ResolvedTheme::Light,
+            AccentColor::Teal,
+            CanvasTone::DeepTinted,
+            true,
+            SurfaceStyle::Transparent.glass_params(),
+        );
+        let frosted = Theme::new(
+            ResolvedTheme::Light,
+            AccentColor::Teal,
+            CanvasTone::DeepTinted,
+            true,
+            SurfaceStyle::Frosted.glass_params(),
+        );
+        let solid = Theme::new(
+            ResolvedTheme::Light,
+            AccentColor::Teal,
+            CanvasTone::DeepTinted,
+            false,
+            SurfaceStyle::Solid.glass_params(),
+        );
+
+        assert!(transparent.glass_tint_top.alpha < frosted.glass_tint_top.alpha);
+        assert_eq!(transparent.card_blur(), 48.0);
+        assert_eq!(frosted.card_blur(), 48.0);
+        assert_eq!(frosted.pill_blur(), PILL_BLUR_MAX);
+        assert_eq!(solid.card_blur(), 0.0);
+        assert_eq!(solid.pill_blur(), 0.0);
+        assert!(solid.shadow_lift.alpha > frosted.shadow_lift.alpha);
+        assert!(solid.specular_top.alpha < frosted.specular_top.alpha);
+    }
+}

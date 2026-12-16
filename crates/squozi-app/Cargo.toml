@@ -1,0 +1,19 @@
+[package]
+name = "squozi-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+squozi-core = { path = "../squozi-core" }
+gpui.workspace = true
+gpui_platform.workspace = true
+raw-window-handle.workspace = true
+velopack.workspace = true
+image.workspace = true
+windows-registry.workspace = true
+windows-version.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
