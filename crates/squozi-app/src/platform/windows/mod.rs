@@ -12,11 +12,15 @@
 use std::ffi::c_void;
 
 use gpui::Window;
+pub mod recycle;
+
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_registry::CURRENT_USER;
 use windows_version::OsVersion;
 
 const PERSONALIZE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+pub use recycle::recycle_file_to_bin;
 
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;

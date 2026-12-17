@@ -16,15 +16,17 @@ use crossbeam_channel::Receiver;
 use gpui::{
     Bounds, Context, Corners, DragMoveEvent, ExternalPaths, FocusHandle, FontWeight, KeyDownEvent,
     KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    RenderImage, ScrollStrategy, ScrollWheelEvent, Subscription, Task, UniformListScrollHandle,
-    Window, WindowControlArea, canvas, div, point, prelude::*, px, size,
+    RenderImage, ScrollStrategy, ScrollWheelEvent, Subscription, Task, TitlebarOptions,
+    UniformListScrollHandle, Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
+    canvas, div, point, prelude::*, px, size,
 };
 use squozi_core::{
-    AccentColor, AlphaBackground, BackdropEnvironment, BackdropStatus, CanvasTone,
-    CompressionPreset, CompressionSettings, CtaKind, DEFAULT_FILENAME_SUFFIX, DEFAULT_QUEUE_WIDTH,
-    DEFAULT_SUBFOLDER_NAME, OutputMode, OutputModeKind, QueueItemStatus, QueueViewMode,
-    ResolvedTheme, SurfaceStyle, TargetFormat, ThemeMode, WorkspacePanelState, compute_cta_state,
-    default_batch_workers, format_bytes, format_savings_delta, resolve_output_target,
+    AccentColor, AlphaBackground, AppSettings, BackdropEnvironment, BackdropStatus, CanvasTone,
+    CompressionPreset, CompressionSettings, CtaKind, DEFAULT_QUEUE_WIDTH, InputFormat,
+    OutputFormat, OutputMode, OutputModeKind, QueueItemStatus, QueueViewMode, ResolvedTheme,
+    SettingsPaths, SurfaceStyle, TargetFormat, ThemeMode, WorkspacePanelState, compute_cta_state,
+    format_bytes, format_savings_delta, load_settings, resolve_output_target,
+    resolve_settings_paths,
 };
 
 use crate::images::load_titlebar_logo;
@@ -38,11 +40,16 @@ use crate::ui::compression_controls::{
 use crate::ui::glass_card::glass_card;
 use crate::ui::icons::{Icon, icon};
 use crate::ui::layer0::{Layer0Key, build_layer0_image, layer0_image_bounds};
+use crate::ui::overwrite_modal::{OverwriteModalProps, OverwriteSummary, render_overwrite_modal};
 use crate::ui::preview_pane::{
     PreviewPaneProps, PreviewViewMode, preview_scale_metrics, render_preview_pane,
 };
 use crate::ui::primitives::{ButtonKind, button};
 use crate::ui::queue_pane::{QueueItem, QueuePaneProps, render_queue_pane};
+use crate::ui::settings_window::{
+    SETTINGS_DEFAULT_HEIGHT, SETTINGS_DEFAULT_WIDTH, SETTINGS_MIN_HEIGHT, SETTINGS_MIN_WIDTH,
+    SettingsView,
+};
 use crate::ui::theme::{
     CARD_SMOOTHING, FONT_UI, RADIUS_CARD, TEXT_CONTROL, TEXT_SECTION, Theme, transparent,
 };
@@ -95,6 +102,7 @@ struct FocusHandles {
     q_output_folder: FocusHandle,
     tb_settings: FocusHandle,
     cta: FocusHandle,
+    modal_cancel: FocusHandle,
 }
 
 impl FocusHandles {
@@ -113,6 +121,7 @@ impl FocusHandles {
             q_output_folder: stop(cx, 7),
             tb_settings: stop(cx, 8),
             cta: stop(cx, 9),
+            modal_cancel: cx.focus_handle().tab_stop(true),
         }
     }
 }
@@ -145,6 +154,12 @@ pub struct WorkspaceView {
     active_text_field: Option<ActiveTextField>,
     jpeg_hex_draft: String,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+
+    // Persistent app settings, single-instance SettingsWindow & Overwrite modal
+    app_settings: AppSettings,
+    settings_paths: SettingsPaths,
+    settings_window: Option<WindowHandle<SettingsView>>,
+    pending_overwrite: Option<OverwriteSummary>,
 
     // Batch processing & CTA lifecycle state
     batch_running: bool,
@@ -226,7 +241,11 @@ impl WorkspaceView {
         let os_env = WindowsEnvironment::query();
         configure_frameless_window_border(window, os_env.is_win11);
 
-        let initial_theme = ThemeMode::System.resolve(os_env.system_dark_mode);
+        let settings_paths = resolve_settings_paths();
+        let loaded = load_settings(&settings_paths);
+        let app_settings = loaded.settings;
+
+        let initial_theme = app_settings.theme_mode.resolve(os_env.system_dark_mode);
         sync_window_theme_frame(window, os_env.is_win11, initial_theme.is_dark());
 
         let app_logo = load_titlebar_logo();
@@ -294,31 +313,47 @@ impl WorkspaceView {
             }),
         ];
 
+        let mut initial_compression = CompressionSettings {
+            output_format: app_settings.default_output_format,
+            fallbacks: app_settings.fallbacks,
+            metadata_mode: app_settings.default_metadata_mode,
+            ..CompressionSettings::default()
+        };
+        initial_compression.apply_preset(app_settings.default_preset);
+        let initial_output_mode = app_settings.initial_output_mode();
+        let initial_hint = loaded
+            .warning
+            .unwrap_or_else(|| "Drop images or click + Add Files to begin".to_string());
+
         Self {
             os_env,
-            theme_mode: ThemeMode::System,
+            theme_mode: app_settings.theme_mode,
             last_synced_theme: Some(initial_theme),
-            accent: AccentColor::Teal,
-            surface_style: SurfaceStyle::Frosted,
-            ambient_tint_enabled: true,
-            canvas_tone: CanvasTone::DeepTinted,
+            accent: app_settings.accent_color,
+            surface_style: app_settings.surface_style,
+            ambient_tint_enabled: app_settings.ambient_tint,
+            canvas_tone: app_settings.canvas_tone,
             panels: WorkspacePanelState::both_visible(),
             queue_width: DEFAULT_QUEUE_WIDTH,
-            queue_view_mode: QueueViewMode::Card,
+            queue_view_mode: app_settings.default_queue_view,
             queue_items: Vec::new(),
             canonical_paths: HashSet::new(),
             selected_queue_index: 0,
             queue_scroll: UniformListScrollHandle::new(),
-            settings: CompressionSettings::default(),
+            settings: initial_compression,
             custom_codec_tab: TargetFormat::Jpeg,
-            output_mode: OutputMode::default(),
-            saved_subfolder_name: DEFAULT_SUBFOLDER_NAME.to_string(),
-            saved_suffix_name: DEFAULT_FILENAME_SUFFIX.to_string(),
-            saved_custom_folder: None,
-            saved_preserve_structure: true,
+            output_mode: initial_output_mode,
+            saved_subfolder_name: app_settings.default_subfolder_name.clone(),
+            saved_suffix_name: app_settings.default_suffix.clone(),
+            saved_custom_folder: app_settings.default_custom_folder.clone(),
+            saved_preserve_structure: app_settings.preserve_folder_structure,
             active_text_field: None,
             jpeg_hex_draft: "#FFFFFF".to_string(),
             slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            app_settings,
+            settings_paths,
+            settings_window: None,
+            pending_overwrite: None,
             batch_running: false,
             has_completed_run: false,
             settings_dirty_after_run: false,
@@ -352,7 +387,7 @@ impl WorkspaceView {
             app_logo,
             layer0_cache: None,
             drop_hovering: false,
-            action_hint: "Drop images or click + Add Files to begin".to_string(),
+            action_hint: initial_hint,
             focus_handles,
             _subscriptions: subs,
         }
@@ -801,7 +836,94 @@ impl WorkspaceView {
         self.mark_settings_changed(debounce_ms, cx);
     }
 
+    /// Applies live-synced settings from `SettingsWindow` while preserving Option 1
+    /// New-Session Defaults (active Card 2 session controls are NEVER hijacked).
+    pub fn apply_settings_update(&mut self, updated: AppSettings, cx: &mut Context<Self>) {
+        let fallbacks_changed = self.settings.fallbacks != updated.fallbacks;
+        self.theme_mode = updated.theme_mode;
+        self.accent = updated.accent_color;
+        self.surface_style = updated.surface_style;
+        self.ambient_tint_enabled = updated.ambient_tint;
+        self.canvas_tone = updated.canvas_tone;
+        self.settings.fallbacks = updated.fallbacks;
+        self.saved_preserve_structure = updated.preserve_folder_structure;
+        if let OutputMode::CustomFolder {
+            preserve_structure, ..
+        } = &mut self.output_mode
+        {
+            *preserve_structure = updated.preserve_folder_structure;
+        }
+        self.app_settings = updated;
+
+        if fallbacks_changed {
+            let active_is_input_only = self
+                .selected_item()
+                .is_some_and(|i| matches!(i.input_format, InputFormat::Heic | InputFormat::Bmp));
+            if self.settings.output_format == OutputFormat::KeepOriginal && active_is_input_only {
+                self.schedule_preview(0, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Safely clears the Live Preview `<= 3` `Arc<DecodedImage>` RAM cache.
+    pub fn clear_preview_cache(&mut self, cx: &mut Context<Self>) {
+        self.preview_worker.clear_cache();
+        self.action_hint = "Preview cache cleared".to_string();
+        cx.notify();
+    }
+
+    fn open_settings_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window {
+            if handle.update(cx, |_, window, _| window.activate()).is_ok() {
+                return;
+            }
+            // Window was closed via Close / Alt+F4; clear stale handle and open fresh.
+            self.settings_window = None;
+        }
+
+        let bounds = Bounds::centered(
+            None,
+            size(px(SETTINGS_DEFAULT_WIDTH), px(SETTINGS_DEFAULT_HEIGHT)),
+            cx,
+        );
+        let options = WindowOptions::default()
+            .window_bounds(WindowBounds::Windowed(bounds))
+            .window_min_size(size(px(SETTINGS_MIN_WIDTH), px(SETTINGS_MIN_HEIGHT)))
+            .is_resizable(true)
+            .is_minimizable(false)
+            .titlebar(Some(TitlebarOptions {
+                title: Some("Squozi Settings".into()),
+                appears_transparent: true,
+                ..Default::default()
+            }));
+
+        let settings = self.app_settings.clone();
+        let paths = self.settings_paths.clone();
+        let workspace_weak = cx.weak_entity();
+        match cx.open_window(options, |window, cx| {
+            cx.new(|cx| SettingsView::new(settings, paths, workspace_weak, window, cx))
+        }) {
+            Ok(handle) => {
+                self.settings_window = Some(handle);
+            }
+            Err(err) => {
+                self.action_hint = format!("Failed to open Settings: {err}");
+                cx.notify();
+            }
+        }
+    }
+
     fn handle_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        // When Overwrite Confirmation Modal is open: Escape cancels, Enter MUST NEVER confirm.
+        if self.pending_overwrite.is_some() {
+            if ev.keystroke.key.as_str() == "escape" {
+                self.pending_overwrite = None;
+                cx.notify();
+            }
+            return;
+        }
+
         if let Some(field) = self.active_text_field {
             let key = ev.keystroke.key.as_str();
             if key == "escape" || key == "enter" {
@@ -1117,7 +1239,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn start_or_cancel_batch(&mut self, cx: &mut Context<Self>) {
+    fn start_or_cancel_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.batch_running {
             if let Some(cancel) = &self.batch_cancel {
                 cancel.store(true, Ordering::Relaxed);
@@ -1127,12 +1249,6 @@ impl WorkspaceView {
             return;
         }
 
-        if matches!(self.output_mode, OutputMode::Overwrite) {
-            self.action_hint =
-                "Overwrite mode with Recycle Bin protection arrives in Brief #05".to_string();
-            cx.notify();
-            return;
-        }
         if matches!(
             self.output_mode,
             OutputMode::CustomFolder { path: None, .. }
@@ -1164,7 +1280,56 @@ impl WorkspaceView {
             return;
         }
 
-        if cta.kind == CtaKind::RecompressAll {
+        if matches!(self.output_mode, OutputMode::Overwrite) {
+            let target_set: HashSet<u64> = target_ids.iter().copied().collect();
+            self.pending_overwrite = Some(OverwriteSummary::compute(
+                &self.queue_items,
+                &target_set,
+                &self.settings,
+            ));
+            self.active_text_field = None;
+            window.focus(&self.focus_handles.modal_cancel, cx);
+            cx.notify();
+            return;
+        }
+
+        self.execute_batch_run(cta.kind, target_ids, cx);
+    }
+
+    fn confirm_overwrite_and_run(&mut self, cx: &mut Context<Self>) {
+        self.pending_overwrite = None;
+        let statuses: Vec<QueueItemStatus> =
+            self.queue_items.iter().map(|i| i.status.clone()).collect();
+        let cta = compute_cta_state(
+            &statuses,
+            self.batch_running,
+            self.has_completed_run,
+            self.settings_dirty_after_run,
+        );
+        if !cta.enabled {
+            cx.notify();
+            return;
+        }
+        let id_statuses: Vec<(u64, QueueItemStatus)> = self
+            .queue_items
+            .iter()
+            .map(|i| (i.id, i.status.clone()))
+            .collect();
+        let target_ids = select_batch_item_ids(&id_statuses, cta.kind);
+        if !target_ids.is_empty() {
+            self.execute_batch_run(cta.kind, target_ids, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn execute_batch_run(
+        &mut self,
+        cta_kind: CtaKind,
+        target_ids: Vec<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if cta_kind == CtaKind::RecompressAll {
             for item in &mut self.queue_items {
                 item.status = QueueItemStatus::Pending;
                 item.preview_compressed_bytes = None;
@@ -1200,7 +1365,7 @@ impl WorkspaceView {
         self.action_hint = format!("Compressing {} image(s)...", self.batch_total);
 
         let rx = spawn_batch_run(BatchRunConfig {
-            worker_threads: default_batch_workers(),
+            worker_threads: self.app_settings.batch_workers,
             settings: self.settings,
             output_mode: self.output_mode.clone(),
             items: job_items,
@@ -1750,8 +1915,7 @@ impl Render for WorkspaceView {
                 settings_focus: &self.focus_handles.tb_settings,
                 cta_focus: &self.focus_handles.cta,
                 on_settings: Box::new(cx.listener(|this, _, _, cx| {
-                    this.action_hint = "Settings window arrives in Brief #05".to_string();
-                    cx.notify();
+                    this.open_settings_window(cx);
                 })),
                 on_output_format: Box::new(cx.listener(|this, fmt, _, cx| {
                     this.active_text_field = None;
@@ -1852,8 +2016,8 @@ impl Render for WorkspaceView {
                     window.focus(&this.focus_handles.root, cx);
                     cx.notify();
                 })),
-                on_cta: Box::new(cx.listener(|this, _, _, cx| {
-                    this.start_or_cancel_batch(cx);
+                on_cta: Box::new(cx.listener(|this, _, window, cx| {
+                    this.start_or_cancel_batch(window, cx);
                 })),
             }),
             window,
@@ -1878,7 +2042,7 @@ impl Render for WorkspaceView {
             .h(px(CARD2_TOP_BAR_HEIGHT))
             .window_control_area(WindowControlArea::Drag);
 
-        div()
+        let mut root = div()
             .id("squozi-workspace-root")
             .relative()
             .size_full()
@@ -1932,7 +2096,26 @@ impl Render for WorkspaceView {
             .child(top_inset_drag)
             .child(inter_card_gap_drag)
             .child(card1)
-            .child(card2)
+            .child(card2);
+
+        if let Some(summary) = &self.pending_overwrite {
+            root = root.child(render_overwrite_modal(OverwriteModalProps {
+                theme: &theme,
+                summary,
+                cancel_focus: &self.focus_handles.modal_cancel,
+                on_cancel: Box::new(cx.listener(|this, _, window, cx| {
+                    this.pending_overwrite = None;
+                    window.focus(&this.focus_handles.root, cx);
+                    cx.notify();
+                })),
+                on_confirm: Box::new(cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handles.root, cx);
+                    this.confirm_overwrite_and_run(cx);
+                })),
+            }));
+        }
+
+        root
     }
 }
 

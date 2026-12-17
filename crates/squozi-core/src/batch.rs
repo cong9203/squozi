@@ -358,17 +358,30 @@ pub struct BatchItemOutcome {
     pub output_path: Option<PathBuf>,
 }
 
-/// Processes one image end-to-end in Batch mode:
+/// Processes one image end-to-end in Batch mode with an injected Recycle Bin callback for
+/// `OutputMode::Overwrite`:
 /// read -> `compress_bytes(..., ExecutionMode::Batch, cancel)` -> `Already Optimized` check ->
-/// thread-safe collision reservation -> atomic `.squozi.tmp` write + rename.
-pub fn process_batch_item(
+/// collision reservation -> atomic `.squozi.tmp` write + (optional recycle) + rename.
+///
+/// Safety invariant for `OutputMode::Overwrite`:
+/// - `Already Optimized` (`!format_changed && compressed >= original`) returns `Optimized`
+///   without writing a temp file or calling `recycle_fn`.
+/// - Compressed bytes are written to a sibling `.squozi.tmp` (guarded by `TempFileGuard`)
+///   BEFORE calling `recycle_fn(&source_path)`.
+/// - If `cancel` is set or `recycle_fn` fails, `TempFileGuard` deletes `.squozi.tmp`, the
+///   original file remains untouched, and an error is returned.
+pub fn process_batch_item_with_recycler<F>(
     source_path: &Path,
     relative_subpath: Option<&Path>,
     settings: &CompressionSettings,
     output_mode: &OutputMode,
     registry: &DestinationRegistry,
     cancel: Option<&AtomicBool>,
-) -> Result<BatchItemOutcome, CoreError> {
+    recycle_fn: F,
+) -> Result<BatchItemOutcome, CoreError>
+where
+    F: Fn(&Path) -> Result<(), CoreError>,
+{
     check_cancelled(cancel)?;
 
     let source_bytes = fs::read(source_path)
@@ -378,15 +391,107 @@ pub fn process_batch_item(
     check_cancelled(cancel)?;
 
     let output = compress_bytes(&source_bytes, settings, ExecutionMode::Batch, cancel)?;
+    let is_already_optimized =
+        !output.format_changed && (output.bytes.len() as u64) >= original_bytes;
+
+    if matches!(output_mode, OutputMode::Overwrite) {
+        if is_already_optimized {
+            // Overwrite + Already Optimized: never recycle original, never write temp file.
+            return Ok(BatchItemOutcome {
+                status: QueueItemStatus::Optimized,
+                original_bytes,
+                compressed_bytes: original_bytes,
+                format_changed: false,
+                output_path: None,
+            });
+        }
+
+        let parent = source_path.parent().ok_or_else(|| {
+            CoreError::InvalidPath(format!(
+                "source path has no parent directory: {}",
+                source_path.display()
+            ))
+        })?;
+        let stem = source_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                CoreError::InvalidPath(format!(
+                    "source path has no valid filename stem: {}",
+                    source_path.display()
+                ))
+            })?;
+
+        let dest = if output.format_changed {
+            let target = ResolvedOutputTarget {
+                dir: parent.to_path_buf(),
+                stem: stem.to_string(),
+                extension: output.output_format.extension().to_string(),
+            };
+            registry.reserve_unique_path(&target)
+        } else {
+            source_path.to_path_buf()
+        };
+
+        let file_name = dest
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_else(|| "output".into());
+        let pid = std::process::id();
+        let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = parent.join(format!("{file_name}.{pid}.{seq}.squozi.tmp"));
+
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|err| {
+                CoreError::Io(format!(
+                    "failed to create temp file {}: {err}",
+                    tmp_path.display()
+                ))
+            })?;
+        let mut guard = TempFileGuard::new(tmp_path);
+
+        file.write_all(&output.bytes)
+            .map_err(|err| CoreError::Io(format!("failed to write output bytes: {err}")))?;
+        file.flush()
+            .map_err(|err| CoreError::Io(format!("failed to flush temp file: {err}")))?;
+        file.sync_data()
+            .map_err(|err| CoreError::Io(format!("failed to sync temp file: {err}")))?;
+        drop(file);
+
+        // Check cancellation BEFORE moving original to Recycle Bin.
+        check_cancelled(cancel)?;
+
+        // CRITICAL SAFETY INVARIANT: Recycle original first. If recycling fails, `guard`
+        // drops and deletes `.squozi.tmp`, preserving the original file untouched.
+        recycle_fn(source_path)?;
+
+        fs::rename(&guard.path, &dest).map_err(|err| {
+            CoreError::Io(format!(
+                "failed to rename temp file to {}: {err}",
+                dest.display()
+            ))
+        })?;
+        guard.commit();
+
+        return Ok(BatchItemOutcome {
+            status: QueueItemStatus::Done,
+            original_bytes,
+            compressed_bytes: output.bytes.len() as u64,
+            format_changed: output.format_changed,
+            output_path: Some(dest),
+        });
+    }
+
     let target = resolve_output_target(
         source_path,
         relative_subpath,
         output.output_format,
         output_mode,
     )?;
-
-    let is_already_optimized =
-        !output.format_changed && (output.bytes.len() as u64) >= original_bytes;
 
     if is_already_optimized {
         if matches!(output_mode, OutputMode::Suffix { .. }) {
@@ -421,6 +526,31 @@ pub fn process_batch_item(
         format_changed: output.format_changed,
         output_path: Some(dest),
     })
+}
+
+/// Processes one image end-to-end in Batch mode (non-Overwrite modes; `Overwrite` requires
+/// [`process_batch_item_with_recycler`]).
+pub fn process_batch_item(
+    source_path: &Path,
+    relative_subpath: Option<&Path>,
+    settings: &CompressionSettings,
+    output_mode: &OutputMode,
+    registry: &DestinationRegistry,
+    cancel: Option<&AtomicBool>,
+) -> Result<BatchItemOutcome, CoreError> {
+    process_batch_item_with_recycler(
+        source_path,
+        relative_subpath,
+        settings,
+        output_mode,
+        registry,
+        cancel,
+        |_| {
+            Err(CoreError::InvalidState(
+                "Overwrite mode requires a Recycle Bin handler".to_string(),
+            ))
+        },
+    )
 }
 
 #[cfg(test)]
@@ -703,6 +833,123 @@ mod tests {
             Some(&cancel),
         );
         assert!(matches!(cancel_res, Err(CoreError::Cancelled)));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_overwrite_pipeline_enforces_recycle_abort_already_optimized_and_format_change() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = unique_temp_dir("overwrite");
+        let registry = DestinationRegistry::new();
+
+        // Build a large unoptimized BMP -> PNG (format_changed = true) and a noisy PNG -> lossy PNG.
+        let bmp_path = dir.join("photo.bmp");
+        let bmp_bytes = make_bmp_bytes(32, 32);
+        fs::write(&bmp_path, &bmp_bytes).expect("write bmp");
+
+        let settings = CompressionSettings {
+            preset: CompressionPreset::Balanced,
+            output_format: OutputFormat::KeepOriginal,
+            ..CompressionSettings::default()
+        };
+
+        // 1. Failing recycler MUST abort overwrite, delete .squozi.tmp, and preserve original 100%.
+        let fail_res = process_batch_item_with_recycler(
+            &bmp_path,
+            None,
+            &settings,
+            &OutputMode::Overwrite,
+            &registry,
+            None,
+            |_| Err(CoreError::Io("Recycle Bin unavailable".to_string())),
+        );
+        assert!(fail_res.is_err());
+        assert_eq!(fs::read(&bmp_path).expect("original intact"), bmp_bytes);
+        let tmps: Vec<_> = fs::read_dir(&dir)
+            .expect("read_dir")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".squozi.tmp"))
+            .collect();
+        assert!(tmps.is_empty(), "zero .squozi.tmp files on recycle failure");
+
+        // 2. Successful recycler on format change (BMP -> PNG) with pre-existing collision file:
+        //    existing `photo.png` must NOT be clobbered; writes `photo (1).png` and recycles `photo.bmp`.
+        let unrelated_png = dir.join("photo.png");
+        fs::write(&unrelated_png, b"unrelated").expect("write unrelated png");
+        let recycle_calls = AtomicUsize::new(0);
+        let ok_res = process_batch_item_with_recycler(
+            &bmp_path,
+            None,
+            &settings,
+            &OutputMode::Overwrite,
+            &registry,
+            None,
+            |p| {
+                recycle_calls.fetch_add(1, Ordering::Relaxed);
+                fs::remove_file(p).map_err(|e| CoreError::Io(e.to_string()))
+            },
+        )
+        .expect("overwrite format change should succeed");
+        assert_eq!(ok_res.status, QueueItemStatus::Done);
+        assert!(ok_res.format_changed);
+        assert_eq!(recycle_calls.load(Ordering::Relaxed), 1);
+        assert!(!bmp_path.exists(), "original bmp was recycled");
+        assert_eq!(
+            fs::read(&unrelated_png).expect("unrelated intact"),
+            b"unrelated"
+        );
+        let written = ok_res.output_path.expect("written path");
+        assert_eq!(written, dir.join("photo (1).png"));
+        assert!(written.exists());
+
+        // 3. Already Optimized in Overwrite mode: recycler MUST NEVER be called, original untouched.
+        let raw_png = make_solid_png_bytes(16, 16);
+        let pre_opt =
+            compress_bytes(&raw_png, &settings, ExecutionMode::Batch, None).expect("pre-opt");
+        let opt_path = dir.join("tiny.png");
+        fs::write(&opt_path, &pre_opt.bytes).expect("write tiny png");
+        let opt_calls = AtomicUsize::new(0);
+        let opt_res = process_batch_item_with_recycler(
+            &opt_path,
+            None,
+            &settings,
+            &OutputMode::Overwrite,
+            &registry,
+            None,
+            |_| {
+                opt_calls.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            },
+        )
+        .expect("already optimized overwrite");
+        assert_eq!(opt_res.status, QueueItemStatus::Optimized);
+        assert_eq!(opt_res.output_path, None);
+        assert_eq!(
+            opt_calls.load(Ordering::Relaxed),
+            0,
+            "must never recycle already-optimized file"
+        );
+        assert_eq!(fs::read(&opt_path).expect("tiny intact"), pre_opt.bytes);
+
+        // 4. Pre-signaled cancellation: recycler MUST NEVER be called, zero .squozi.tmp files.
+        let cancel = AtomicBool::new(true);
+        let cancel_calls = AtomicUsize::new(0);
+        let cancel_res = process_batch_item_with_recycler(
+            &opt_path,
+            None,
+            &settings,
+            &OutputMode::Overwrite,
+            &registry,
+            Some(&cancel),
+            |_| {
+                cancel_calls.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            },
+        );
+        assert!(matches!(cancel_res, Err(CoreError::Cancelled)));
+        assert_eq!(cancel_calls.load(Ordering::Relaxed), 0);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -22,7 +22,7 @@
 | Resize (Preview/Thumb) | `fast_image_resize = "6.2.0"` | MIT / Apache-2.0 | Alpha-premultiplied AVX2/SSE resize for `<= 96px` thumbs & `<= 2560px` preview textures |
 | Metadata I/O | `img-parts = "0.4.2"` + `kamadak-exif = "0.6.2"` | MIT / Apache-2.0 / BSD-2-Clause | Unified ICC/EXIF container read/write + custom pure-Rust TIFF IFD GPS stripper |
 | UI Framework | `gpui-ce = "=0.3.0"` + `gpui_ce_platform = "=0.3.0"` | Apache-2.0 | Pure-Rust DirectX 11 Windows UI shell; zero Royalty-Free widget/badge requirements |
-| Windows Interop | `windows-registry = "0.101.0"`, `windows-version = "0.101.0"` (+ `windows = "=0.101.0"` for COM Recycle Bin / Shell in Brief #05) | MIT / Apache-2.0 | Registry, OS version, and COM `IFileOperation` |
+| Windows Interop | `windows-registry = "0.101.0"`, `windows-version = "0.101.0"`, `windows = "0.62.2"` (COM Recycle Bin / Shell in Brief #05) | MIT / Apache-2.0 | Registry, OS version, and COM `IFileOperation` |
 | Dialogs / Scan / Update | `rfd = "0.17.2"`, `walkdir = "2.5.0"`, `velopack = "1.2.161"` | MIT / Unlicense | Native file/folder pickers, recursive scan, GitHub auto-updater |
 
 **Forbidden Crates:** `imagequant`, `zenquant`, `zenwebp`, `heic` (Imazen AGPL), `libheif-rs` (LGPL DLL complexity).

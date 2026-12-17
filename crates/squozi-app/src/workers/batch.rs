@@ -13,8 +13,10 @@ use crossbeam_channel::{Receiver, unbounded};
 use rayon::prelude::*;
 use squozi_core::{
     CompressionSettings, CoreError, CtaKind, DestinationRegistry, OutputMode, QueueItemStatus,
-    max_allowed_workers, process_batch_item,
+    max_allowed_workers, process_batch_item_with_recycler,
 };
+
+use crate::platform::windows::recycle_file_to_bin;
 
 /// Single item scheduled for batch execution.
 #[derive(Debug, Clone)]
@@ -166,13 +168,14 @@ pub fn spawn_batch_run(config: BatchRunConfig) -> Receiver<BatchEvent> {
 
                     let _ = evt_tx.send(BatchEvent::ItemStarted { item_id: item.id });
 
-                    match process_batch_item(
+                    match process_batch_item_with_recycler(
                         &item.path,
                         item.relative_subpath.as_deref(),
                         &config.settings,
                         &config.output_mode,
                         &registry,
                         Some(&config.cancel),
+                        recycle_file_to_bin,
                     ) {
                         Ok(outcome) => {
                             if let Some(ref out_path) = outcome.output_path
