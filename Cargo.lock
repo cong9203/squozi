@@ -5775,7 +5775,7 @@ dependencies = [
 
 [[package]]
 name = "squozi-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
  "fast_image_resize",
@@ -5796,7 +5796,7 @@ dependencies = [
 
 [[package]]
 name = "squozi-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "enough",
  "heifer",

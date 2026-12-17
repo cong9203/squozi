@@ -105,7 +105,7 @@ Grab the latest build from [**GitHub Releases**](https://github.com/cong9203/squ
 
 | Package | File | Notes |
 | :--- | :--- | :--- |
-| **Installer (Recommended)** | `Squozi-win-Setup.exe` | Installs per-user with Start Menu shortcut and automatic Velopack updates. |
+| **Installer (Recommended)** | `Squozi-win-<version>-Setup.exe` | Installs per-user with Start Menu shortcut and automatic Velopack updates. |
 | **Portable (No Install)** | `Squozi-<version>-win-x64-portable.zip` | Unzip and run `Squozi.exe`. Includes `.portable` marker so `settings.json` stays beside the executable. |
 
 **System Requirements:** Windows 10 or Windows 11 (64-bit x64) with DirectX 11–capable GPU.

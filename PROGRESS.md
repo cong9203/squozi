@@ -1,10 +1,10 @@
 # Squozi — Project Progress & Handoff
 
 ## 1. Current Snapshot
-- **Active Phase:** v0.2.0 Complete (`Brief #07` + `Brief #08` Done) — Ready for Release Packaging
+- **Active Phase:** `v0.2.0` Released
 - **Last Completed Brief:** `Brief #08` — Extended `AppSettings` (`remember_window_bounds`, `window_bounds`, `open_output_after_batch`, `existing_file_policy`) & early `SkipExisting` short-circuit in `squozi-core`, redesigned `SettingsWindow` into a 2-layer architecture (clean solid content canvas + floating glass sidebar with subtle bottom-left ambient tint beneath `.backdrop_blur(...)` + 6 Phosphor tab icons), wired display-clamped window bounds restore/persist & auto-open Explorer after batch, added live Preview RAM cache byte telemetry + `128 MB` memory-pressure auto-eviction, inline two-step Reset confirmation, `Solid`-mode ambient/tone disabling, `Defaults` conditional visibility, and `About` spinning donut / `Up to date` badge / 3 links + opaque Licenses modal
-- **Next Up Brief:** `v0.2.0` Release Packaging & Publishing (when requested by Product Owner)
-- **Workspace Baseline:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (`65/65` passed), `cargo tree -p squozi-core` (`0` forbidden crates), and `SQUOZI_SMOKE_EXIT_MS=1000` verified green
+- **Next Up Brief:** Next milestone TBD by Product Owner
+- **Workspace Baseline:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (`65/65` passed), `cargo tree -p squozi-core` (`0` forbidden crates), and `scripts/package-release.ps1` (`v0.2.0`, 5 artifacts + `SHA256SUMS.txt`) verified green
 
 ## 2. Milestone Tracker
 | Brief | Status | Key Deliverables & Locked Decisions |
@@ -30,5 +30,5 @@
 - **License-Safe Crate Matrix:** MIT / Apache-2.0 / Unlicense only; zero GPL/AGPL/LGPL crates.
 
 ## 4. Release Handoff Notes
-- **Release Artifacts Verified:** `target/release/squozi-app.exe` (`33.60 MB`, GUI subsystem, embedded `squozi.ico` + VersionInfo), `dist/Squozi-0.1.0-win-x64-portable.zip` (`13.70 MB`, `.portable` + `Squozi.exe`), and `dist/velopack/` (`Squozi-win-Setup.exe` `24.11 MB`, `Squozi-0.1.0-full.nupkg` `16.74 MB`, `releases.win.json`).
-- **Publishing:** Run `powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1` after bumping `[workspace.package] version` in `Cargo.toml`, then upload `dist/velopack/*` and `dist/Squozi-<version>-win-x64-portable.zip` to GitHub Releases (`https://github.com/cong9203/squozi`).
+- **Release Artifacts Verified (`v0.2.0`):** `target/release/squozi-app.exe` (`33.86 MB`, GUI subsystem, embedded `squozi.ico` + VersionInfo `0.2.0`), `dist/Squozi-0.2.0-win-x64-portable.zip` (`13.77 MB`, `.portable` + `Squozi.exe`), `dist/velopack/` (`Squozi-win-0.2.0-Setup.exe` `24.19 MB`, `Squozi-0.2.0-full.nupkg` `16.82 MB`, `releases.win.json` `246 B`), and `dist/SHA256SUMS.txt` (`367 B`, UTF-8 no BOM).
+- **Publishing:** Run `powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1` after bumping `[workspace.package] version` in `Cargo.toml`, then upload `dist/velopack/Squozi-win-<version>-Setup.exe`, `dist/velopack/Squozi-<version>-full.nupkg`, `dist/velopack/releases.win.json`, `dist/Squozi-<version>-win-x64-portable.zip`, and `dist/SHA256SUMS.txt` to GitHub Releases (`https://github.com/cong9203/squozi`).

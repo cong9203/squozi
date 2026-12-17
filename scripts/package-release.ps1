@@ -137,7 +137,36 @@ if ($LASTEXITCODE -ne 0) {
     throw "vpk pack failed with exit code $LASTEXITCODE"
 }
 
+$DefaultSetupPath = Join-Path $VelopackOutDir "Squozi-win-Setup.exe"
+$VersionedSetupName = "Squozi-win-$Version-Setup.exe"
+$VersionedSetupPath = Join-Path $VelopackOutDir $VersionedSetupName
+if (-not (Test-Path -LiteralPath $DefaultSetupPath -PathType Leaf)) {
+    throw "Expected Velopack installer not found at $DefaultSetupPath"
+}
+Move-Item -LiteralPath $DefaultSetupPath -Destination $VersionedSetupPath -Force
+
 Write-Host "[Squozi] Velopack release artifacts generated in: $VelopackOutDir"
 Get-ChildItem -LiteralPath $VelopackOutDir | ForEach-Object {
     Write-Host ("  - {0} ({1:N2} MB)" -f $_.Name, ($_.Length / 1MB))
 }
+
+# 5. Generate dist/SHA256SUMS.txt (UTF-8 no BOM, lowercase hex, standard `<sha256>  <filename>` format)
+$ChecksumTargets = @(
+    @{ Name = $VersionedSetupName; Path = $VersionedSetupPath },
+    @{ Name = "Squozi-$Version-win-x64-portable.zip"; Path = $PortableZipPath },
+    @{ Name = "Squozi-$Version-full.nupkg"; Path = (Join-Path $VelopackOutDir "Squozi-$Version-full.nupkg") },
+    @{ Name = "releases.win.json"; Path = (Join-Path $VelopackOutDir "releases.win.json") }
+)
+
+$ChecksumLines = foreach ($item in $ChecksumTargets) {
+    if (-not (Test-Path -LiteralPath $item.Path -PathType Leaf)) {
+        throw "Required release artifact missing for SHA256SUMS.txt: $($item.Path)"
+    }
+    $hash = (Get-FileHash -LiteralPath $item.Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    "{0}  {1}" -f $hash, $item.Name
+}
+
+$Sha256SumsPath = Join-Path $OutRoot "SHA256SUMS.txt"
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($Sha256SumsPath, (($ChecksumLines -join "`n") + "`n"), $Utf8NoBom)
+Write-Host "[Squozi] Checksums written: $Sha256SumsPath"
