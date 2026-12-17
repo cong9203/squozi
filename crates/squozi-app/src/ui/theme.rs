@@ -84,6 +84,23 @@ pub fn transparent() -> Rgba {
     Rgba::new(0.0, 0.0, 0.0, 0.0)
 }
 
+/// Blends `c` toward white (`factor > 0`) or black (`factor < 0`) while keeping alpha.
+#[must_use]
+fn shift_luminance(c: Rgba, factor: f32) -> Rgba {
+    if factor >= 0.0 {
+        let f = factor.clamp(0.0, 1.0);
+        Rgba::new(
+            c.red + (1.0 - c.red) * f,
+            c.green + (1.0 - c.green) * f,
+            c.blue + (1.0 - c.blue) * f,
+            c.alpha,
+        )
+    } else {
+        let f = 1.0 + factor.clamp(-1.0, 0.0);
+        Rgba::new(c.red * f, c.green * f, c.blue * f, c.alpha)
+    }
+}
+
 /// Fully resolved token set for one `(theme, accent, canvas tone, glass)` combination.
 #[derive(Debug, Clone)]
 pub struct Theme {
@@ -119,6 +136,23 @@ pub struct Theme {
     pub glass_btn_pressed: Rgba,
     pub glass_btn_border: Rgba,
     pub glass_btn_shadow: Rgba,
+
+    pub seg_track_bg: Rgba,
+    pub seg_pill_top: Rgba,
+    pub seg_pill_bottom: Rgba,
+    pub seg_pill_border: Rgba,
+    pub seg_pill_specular: Rgba,
+    pub seg_pill_shadow: Rgba,
+    pub toggle_off_track: Rgba,
+
+    pub cta_glass_top: Rgba,
+    pub cta_glass_bottom: Rgba,
+    pub cta_hover_top: Rgba,
+    pub cta_hover_bottom: Rgba,
+    pub cta_pressed: Rgba,
+    pub cta_border: Rgba,
+    pub cta_specular: Rgba,
+    pub cta_shadow: Rgba,
 
     pub text_primary: Rgba,
     pub text_secondary: Rgba,
@@ -268,6 +302,71 @@ impl Theme {
         };
 
         let accent_core = from_core(ap.core);
+        let cta_fill = from_core(ap.cta_fill);
+        let (
+            seg_track_bg,
+            seg_pill_top,
+            seg_pill_bottom,
+            seg_pill_border,
+            seg_pill_specular,
+            seg_pill_shadow,
+        ) = if effective_glass {
+            if dark {
+                (
+                    color(0, 0, 0, 0.24),
+                    color(255, 255, 255, 0.18),
+                    color(255, 255, 255, 0.10),
+                    color(255, 255, 255, 0.22),
+                    color(255, 255, 255, 0.22),
+                    color(0, 0, 0, 0.32),
+                )
+            } else {
+                (
+                    color(15, 23, 42, 0.06),
+                    color(255, 255, 255, 0.94),
+                    color(255, 255, 255, 0.74),
+                    color(255, 255, 255, 0.92),
+                    color(255, 255, 255, 0.95),
+                    color(15, 23, 42, 0.10),
+                )
+            }
+        } else if dark {
+            (
+                from_core(surface.surface_subtle),
+                color(0x2C, 0x32, 0x40, 1.0),
+                color(0x23, 0x28, 0x33, 1.0),
+                color(255, 255, 255, 0.14),
+                color(255, 255, 255, 0.12),
+                color(0, 0, 0, 0.26),
+            )
+        } else {
+            (
+                from_core(surface.surface_subtle),
+                color(0xFF, 0xFF, 0xFF, 1.0),
+                color(0xF8, 0xFA, 0xFC, 1.0),
+                from_core(surface.border_control),
+                color(255, 255, 255, 0.90),
+                color(15, 23, 42, 0.08),
+            )
+        };
+        let toggle_off_track = if dark {
+            color(255, 255, 255, 0.18)
+        } else {
+            color(15, 23, 42, 0.18)
+        };
+        let cta_glass_top = shift_luminance(cta_fill, 0.10);
+        let cta_glass_bottom = shift_luminance(cta_fill, -0.06);
+        let cta_hover_top = shift_luminance(cta_fill, 0.16);
+        let cta_hover_bottom = cta_fill;
+        let cta_pressed = shift_luminance(cta_fill, -0.14);
+        let cta_border = if dark {
+            color(255, 255, 255, 0.24)
+        } else {
+            color(255, 255, 255, 0.34)
+        };
+        let cta_specular = color(255, 255, 255, if dark { 0.24 } else { 0.34 });
+        let cta_shadow = with_alpha(cta_fill, if dark { 0.42 } else { 0.28 });
+
         Self {
             effective_glass,
             glass,
@@ -316,13 +415,28 @@ impl Theme {
             glass_btn_pressed: gbtn_pressed,
             glass_btn_border: gbtn_border,
             glass_btn_shadow: gbtn_shadow,
+            seg_track_bg,
+            seg_pill_top,
+            seg_pill_bottom,
+            seg_pill_border,
+            seg_pill_specular,
+            seg_pill_shadow,
+            toggle_off_track,
+            cta_glass_top,
+            cta_glass_bottom,
+            cta_hover_top,
+            cta_hover_bottom,
+            cta_pressed,
+            cta_border,
+            cta_specular,
+            cta_shadow,
             text_primary: from_core(surface.text_primary),
             text_secondary: from_core(surface.text_secondary),
             text_muted: from_core(surface.text_muted),
             border_hairline,
             border_control: from_core(surface.border_control),
             accent_core,
-            cta_fill: from_core(ap.cta_fill),
+            cta_fill,
             on_accent: from_core(ap.on_accent),
             accent_soft_tint: from_core(ap.soft_tint),
             accent_border_tint: with_alpha(accent_core, 0.24),
@@ -363,6 +477,36 @@ impl Theme {
             180.0,
             linear_color_stop(rgb_to_hsla(self.glass_tint_top), 0.0),
             linear_color_stop(rgb_to_hsla(self.glass_tint_bottom), 1.0),
+        )
+    }
+
+    /// Raised-glass vertical gradient for active segmented control pills.
+    #[must_use]
+    pub fn seg_pill_bg(&self) -> gpui::Background {
+        linear_gradient(
+            180.0,
+            linear_color_stop(rgb_to_hsla(self.seg_pill_top), 0.0),
+            linear_color_stop(rgb_to_hsla(self.seg_pill_bottom), 1.0),
+        )
+    }
+
+    /// Raised-glass vertical gradient for the primary Compress CTA button.
+    #[must_use]
+    pub fn cta_glass_bg(&self) -> gpui::Background {
+        linear_gradient(
+            180.0,
+            linear_color_stop(rgb_to_hsla(self.cta_glass_top), 0.0),
+            linear_color_stop(rgb_to_hsla(self.cta_glass_bottom), 1.0),
+        )
+    }
+
+    /// Hover gradient for the primary Compress CTA button (zero `.opacity(< 1.0)`).
+    #[must_use]
+    pub fn cta_hover_bg(&self) -> gpui::Background {
+        linear_gradient(
+            180.0,
+            linear_color_stop(rgb_to_hsla(self.cta_hover_top), 0.0),
+            linear_color_stop(rgb_to_hsla(self.cta_hover_bottom), 1.0),
         )
     }
 }
@@ -425,8 +569,8 @@ mod tests {
 
         assert!(transparent.glass_tint_top.alpha < frosted.glass_tint_top.alpha);
         assert_eq!(transparent.card_blur(), 48.0);
-        assert_eq!(frosted.card_blur(), 48.0);
-        assert_eq!(frosted.pill_blur(), PILL_BLUR_MAX);
+        assert_eq!(frosted.card_blur(), 10.0);
+        assert_eq!(frosted.pill_blur(), 10.0);
         assert_eq!(solid.card_blur(), 0.0);
         assert_eq!(solid.pill_blur(), 0.0);
         assert!(solid.shadow_lift.alpha > frosted.shadow_lift.alpha);

@@ -5,7 +5,7 @@
 //! navigation, `Ctrl+1`/`Ctrl+2` panel collapse guards, and `ExternalPaths` OS Drag & Drop.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,11 +31,16 @@ use squozi_core::{
 
 use crate::images::load_titlebar_logo;
 use crate::platform::windows::{
-    WindowsEnvironment, configure_frameless_window_border, sync_window_theme_frame,
+    WindowsEnvironment, configure_frameless_window_border, reveal_window_after_first_frame,
+    sync_window_theme_frame,
 };
 use crate::ui::compression_controls::{
-    ActiveTextField, CARD2_WIDTH, CompressionControlsProps, SliderTarget,
-    render_compression_controls,
+    ANIM_SEG_CODEC_TAB, ANIM_SEG_FORMAT, ANIM_SEG_JPEG_CHROMA, ANIM_SEG_JPEG_MATTE,
+    ANIM_SEG_METADATA, ANIM_SEG_PNG_EFFORT, ANIM_SEG_PRESET, ANIM_SEG_WEBP_EFFORT,
+    ANIM_TOGGLE_JPEG_PROGRESSIVE, ANIM_TOGGLE_PNG_DITHERING, ANIM_TOGGLE_PNG_LOSSY,
+    ANIM_TOGGLE_PRESERVE_STRUCTURE, ANIM_TOGGLE_WEBP_LOSSLESS, ActiveTextField, CARD2_WIDTH,
+    CompressionControlsProps, SliderTarget, render_compression_controls,
+    render_save_mode_dropdown_menu,
 };
 use crate::ui::glass_card::glass_card;
 use crate::ui::icons::{Icon, icon};
@@ -44,7 +49,7 @@ use crate::ui::overwrite_modal::{OverwriteModalProps, OverwriteSummary, render_o
 use crate::ui::preview_pane::{
     PreviewPaneProps, PreviewViewMode, preview_scale_metrics, render_preview_pane,
 };
-use crate::ui::primitives::{ButtonKind, button};
+use crate::ui::primitives::{ButtonKind, ControlAnimState, button};
 use crate::ui::queue_pane::{QueueItem, QueuePaneProps, render_queue_pane};
 use crate::ui::settings_window::{
     SETTINGS_DEFAULT_HEIGHT, SETTINGS_DEFAULT_WIDTH, SETTINGS_MIN_HEIGHT, SETTINGS_MIN_WIDTH,
@@ -155,6 +160,9 @@ pub struct WorkspaceView {
     active_text_field: Option<ActiveTextField>,
     jpeg_hex_draft: String,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    control_anims: HashMap<&'static str, ControlAnimState>,
+    save_mode_dropdown_open: bool,
+    save_mode_trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
 
     // Persistent app settings, single-instance SettingsWindow & Overwrite modal
     app_settings: AppSettings,
@@ -252,6 +260,7 @@ impl WorkspaceView {
 
         let initial_theme = app_settings.theme_mode.resolve(os_env.system_dark_mode);
         sync_window_theme_frame(window, os_env.is_win11, initial_theme.is_dark());
+        reveal_window_after_first_frame(window, true);
 
         let app_logo = load_titlebar_logo();
         if app_logo.is_none() {
@@ -352,7 +361,10 @@ impl WorkspaceView {
         window.focus(&focus_handles.root, cx);
 
         let subs = vec![
-            cx.observe_window_bounds(window, |_, _, cx| cx.notify()),
+            cx.observe_window_bounds(window, |this, _, cx| {
+                this.save_mode_dropdown_open = false;
+                cx.notify();
+            }),
             cx.observe_window_appearance(window, |this, _, cx| {
                 this.os_env = WindowsEnvironment::query();
                 cx.notify();
@@ -396,6 +408,9 @@ impl WorkspaceView {
             active_text_field: None,
             jpeg_hex_draft: "#FFFFFF".to_string(),
             slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            control_anims: HashMap::new(),
+            save_mode_dropdown_open: false,
+            save_mode_trigger_bounds: Rc::new(Cell::new(Bounds::default())),
             app_settings,
             settings_paths,
             settings_window: None,
@@ -440,6 +455,17 @@ impl WorkspaceView {
             focus_handles,
             _subscriptions: subs,
         }
+    }
+
+    fn record_anim(&mut self, key: &'static str, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
+        let entry = self
+            .control_anims
+            .entry(key)
+            .or_insert_with(|| ControlAnimState::static_at(from));
+        entry.transition(from, to);
     }
 
     fn backdrop_status(&self) -> BackdropStatus {
@@ -1003,7 +1029,7 @@ impl WorkspaceView {
             size(px(SETTINGS_DEFAULT_WIDTH), px(SETTINGS_DEFAULT_HEIGHT)),
             cx,
         );
-        let options = WindowOptions::default()
+        let mut options = WindowOptions::default()
             .window_bounds(WindowBounds::Windowed(bounds))
             .window_min_size(size(px(SETTINGS_MIN_WIDTH), px(SETTINGS_MIN_HEIGHT)))
             .is_resizable(true)
@@ -1013,6 +1039,7 @@ impl WorkspaceView {
                 appears_transparent: true,
                 ..Default::default()
             }));
+        options.show = false;
 
         let settings = self.app_settings.clone();
         let paths = self.settings_paths.clone();
@@ -1049,6 +1076,12 @@ impl WorkspaceView {
                 self.pending_overwrite = None;
                 cx.notify();
             }
+            return;
+        }
+
+        if self.save_mode_dropdown_open && ev.keystroke.key.as_str() == "escape" {
+            self.save_mode_dropdown_open = false;
+            cx.notify();
             return;
         }
 
@@ -1485,6 +1518,7 @@ impl WorkspaceView {
 
         let cancel = Arc::new(AtomicBool::new(false));
         self.batch_running = true;
+        self.save_mode_dropdown_open = false;
         self.batch_running_flag.store(true, Ordering::SeqCst);
         self.sync_settings_window_update_state(cx);
         self.settings_dirty_after_run = false;
@@ -2030,6 +2064,10 @@ impl Render for WorkspaceView {
             self.settings_dirty_after_run,
         );
 
+        let active_slider_target = match self.active_drag {
+            Some(ActiveDrag::QualitySlider { target }) => Some(target),
+            _ => None,
+        };
         let card2_content = render_compression_controls(
             Box::new(CompressionControlsProps {
                 theme: &theme,
@@ -2045,40 +2083,104 @@ impl Render for WorkspaceView {
                 active_text_field: self.active_text_field,
                 jpeg_hex_draft: &self.jpeg_hex_draft,
                 slider_bounds: self.slider_bounds.clone(),
+                active_slider_target,
+                anim_states: &self.control_anims,
+                save_mode_dropdown_open: self.save_mode_dropdown_open && !self.batch_running,
+                save_mode_trigger_bounds: self.save_mode_trigger_bounds.clone(),
                 settings_focus: &self.focus_handles.tb_settings,
                 cta_focus: &self.focus_handles.cta,
                 on_settings: Box::new(cx.listener(|this, _, _, cx| {
+                    this.save_mode_dropdown_open = false;
                     this.open_settings_window(cx);
                 })),
                 on_output_format: Box::new(cx.listener(|this, fmt, _, cx| {
+                    let from = match this.settings.output_format {
+                        OutputFormat::KeepOriginal => 0,
+                        OutputFormat::Jpeg => 1,
+                        OutputFormat::Png => 2,
+                        OutputFormat::Webp => 3,
+                    };
+                    let to = match fmt {
+                        OutputFormat::KeepOriginal => 0,
+                        OutputFormat::Jpeg => 1,
+                        OutputFormat::Png => 2,
+                        OutputFormat::Webp => 3,
+                    };
+                    this.record_anim(ANIM_SEG_FORMAT, from, to);
                     this.active_text_field = None;
+                    this.save_mode_dropdown_open = false;
                     this.settings.output_format = *fmt;
                     this.mark_settings_changed(0, cx);
                 })),
                 on_preset: Box::new(cx.listener(|this, preset, _, cx| {
+                    let from = match this.settings.preset {
+                        CompressionPreset::Quality => 0,
+                        CompressionPreset::Balanced => 1,
+                        CompressionPreset::Smallest => 2,
+                        CompressionPreset::Custom => 3,
+                    };
+                    let to = match preset {
+                        CompressionPreset::Quality => 0,
+                        CompressionPreset::Balanced => 1,
+                        CompressionPreset::Smallest => 2,
+                        CompressionPreset::Custom => 3,
+                    };
+                    this.record_anim(ANIM_SEG_PRESET, from, to);
                     this.active_text_field = None;
+                    this.save_mode_dropdown_open = false;
                     this.settings.apply_preset(*preset);
                     this.mark_settings_changed(0, cx);
                 })),
                 on_custom_codec_tab: Box::new(cx.listener(|this, tab, _, cx| {
+                    let from = match this.custom_codec_tab {
+                        TargetFormat::Jpeg => 0,
+                        TargetFormat::Png => 1,
+                        TargetFormat::Webp => 2,
+                    };
+                    let to = match tab {
+                        TargetFormat::Jpeg => 0,
+                        TargetFormat::Png => 1,
+                        TargetFormat::Webp => 2,
+                    };
+                    this.record_anim(ANIM_SEG_CODEC_TAB, from, to);
                     this.custom_codec_tab = *tab;
                     cx.notify();
                 })),
                 on_slider_start: Box::new(cx.listener(|this, (target, ratio), window, cx| {
                     this.active_text_field = None;
+                    this.save_mode_dropdown_open = false;
                     window.focus(&this.focus_handles.root, cx);
                     this.active_drag = Some(ActiveDrag::QualitySlider { target: *target });
                     this.apply_slider_ratio(*target, *ratio, SLIDER_DEBOUNCE_MS, cx);
                 })),
                 on_jpeg_progressive: Box::new(cx.listener(|this, val, _, cx| {
+                    let from = usize::from(this.settings.resolve_jpeg().progressive);
+                    this.record_anim(ANIM_TOGGLE_JPEG_PROGRESSIVE, from, usize::from(*val));
                     this.settings.set_jpeg_progressive(*val);
                     this.mark_settings_changed(0, cx);
                 })),
                 on_jpeg_subsampling: Box::new(cx.listener(|this, sub, _, cx| {
+                    let from = usize::from(
+                        this.settings.resolve_jpeg().subsampling
+                            == squozi_core::ChromaSubsampling::Yuv444,
+                    );
+                    let to = usize::from(*sub == squozi_core::ChromaSubsampling::Yuv444);
+                    this.record_anim(ANIM_SEG_JPEG_CHROMA, from, to);
                     this.settings.set_jpeg_subsampling(*sub);
                     this.mark_settings_changed(0, cx);
                 })),
                 on_jpeg_alpha_bg: Box::new(cx.listener(|this, bg, _, cx| {
+                    let from = match this.settings.resolve_jpeg().alpha_background {
+                        AlphaBackground::White => 0,
+                        AlphaBackground::Black => 1,
+                        AlphaBackground::Custom { .. } => 2,
+                    };
+                    let to = match bg {
+                        AlphaBackground::White => 0,
+                        AlphaBackground::Black => 1,
+                        AlphaBackground::Custom { .. } => 2,
+                    };
+                    this.record_anim(ANIM_SEG_JPEG_MATTE, from, to);
                     this.settings.set_jpeg_alpha_background(*bg);
                     if matches!(bg, AlphaBackground::Custom { .. }) {
                         this.jpeg_hex_draft = bg.to_hex_string();
@@ -2088,54 +2190,105 @@ impl Render for WorkspaceView {
                     this.mark_settings_changed(0, cx);
                 })),
                 on_png_lossy: Box::new(cx.listener(|this, val, _, cx| {
+                    let from = match this.settings.preset {
+                        CompressionPreset::Smallest => 1,
+                        CompressionPreset::Quality | CompressionPreset::Balanced => 0,
+                        CompressionPreset::Custom => usize::from(this.settings.png.lossy),
+                    };
+                    this.record_anim(ANIM_TOGGLE_PNG_LOSSY, from, usize::from(*val));
                     this.settings.set_png_lossy(*val);
                     this.mark_settings_changed(0, cx);
                 })),
                 on_png_effort: Box::new(cx.listener(|this, effort, _, cx| {
+                    let current_effort = match this.settings.preset {
+                        CompressionPreset::Quality | CompressionPreset::Smallest => {
+                            squozi_core::PngEffort::Balanced
+                        }
+                        CompressionPreset::Balanced => squozi_core::PngEffort::Max,
+                        CompressionPreset::Custom => this.settings.png.effort,
+                    };
+                    let eff_idx = |e: squozi_core::PngEffort| match e {
+                        squozi_core::PngEffort::Fast => 0,
+                        squozi_core::PngEffort::Balanced => 1,
+                        squozi_core::PngEffort::Max => 2,
+                    };
+                    this.record_anim(
+                        ANIM_SEG_PNG_EFFORT,
+                        eff_idx(current_effort),
+                        eff_idx(*effort),
+                    );
                     this.settings.set_png_effort(*effort);
                     this.mark_settings_changed(0, cx);
                 })),
                 on_png_dithering: Box::new(cx.listener(|this, val, _, cx| {
+                    let from = match this.settings.preset {
+                        CompressionPreset::Smallest => 1,
+                        _ => usize::from(this.settings.png.dithering),
+                    };
+                    this.record_anim(ANIM_TOGGLE_PNG_DITHERING, from, usize::from(*val));
                     this.settings.set_png_dithering(*val);
                     this.mark_settings_changed(0, cx);
                 })),
                 on_webp_lossless: Box::new(cx.listener(|this, val, _, cx| {
+                    let from = usize::from(this.settings.resolve_webp().lossless);
+                    this.record_anim(ANIM_TOGGLE_WEBP_LOSSLESS, from, usize::from(*val));
                     this.settings.set_webp_lossless(*val);
                     this.mark_settings_changed(0, cx);
                 })),
                 on_webp_effort: Box::new(cx.listener(|this, effort, _, cx| {
+                    let current_effort = match this.settings.preset {
+                        CompressionPreset::Quality | CompressionPreset::Balanced => {
+                            squozi_core::WebpEffort::Balanced
+                        }
+                        CompressionPreset::Smallest => squozi_core::WebpEffort::Max,
+                        CompressionPreset::Custom => this.settings.webp.effort,
+                    };
+                    let eff_idx = |e: squozi_core::WebpEffort| match e {
+                        squozi_core::WebpEffort::Fast => 0,
+                        squozi_core::WebpEffort::Balanced => 1,
+                        squozi_core::WebpEffort::Max => 2,
+                    };
+                    this.record_anim(
+                        ANIM_SEG_WEBP_EFFORT,
+                        eff_idx(current_effort),
+                        eff_idx(*effort),
+                    );
                     this.settings.set_webp_effort(*effort);
                     this.mark_settings_changed(0, cx);
                 })),
                 on_metadata_mode: Box::new(cx.listener(|this, mode, _, cx| {
+                    let meta_idx = |m: squozi_core::MetadataMode| match m {
+                        squozi_core::MetadataMode::StripGps => 0,
+                        squozi_core::MetadataMode::StripAll => 1,
+                        squozi_core::MetadataMode::KeepAll => 2,
+                    };
+                    this.record_anim(
+                        ANIM_SEG_METADATA,
+                        meta_idx(this.settings.metadata_mode),
+                        meta_idx(*mode),
+                    );
                     this.settings.metadata_mode = *mode;
                     this.mark_settings_changed(0, cx);
                 })),
-                on_output_mode_kind: Box::new(cx.listener(|this, kind, _, cx| {
-                    this.active_text_field = None;
-                    this.output_mode = match kind {
-                        OutputModeKind::Subfolder => OutputMode::Subfolder {
-                            name: this.saved_subfolder_name.clone(),
-                        },
-                        OutputModeKind::Suffix => OutputMode::Suffix {
-                            suffix: this.saved_suffix_name.clone(),
-                        },
-                        OutputModeKind::CustomFolder => OutputMode::CustomFolder {
-                            path: this.saved_custom_folder.clone(),
-                            preserve_structure: this.saved_preserve_structure,
-                        },
-                        OutputModeKind::Overwrite => OutputMode::Overwrite,
-                    };
-                    if this.has_completed_run {
-                        this.settings_dirty_after_run = true;
+                on_toggle_save_mode_dropdown: Box::new(cx.listener(|this, _, _, cx| {
+                    if !this.batch_running {
+                        this.active_text_field = None;
+                        this.save_mode_dropdown_open = !this.save_mode_dropdown_open;
+                        cx.notify();
                     }
-                    cx.notify();
                 })),
                 on_browse_custom_folder: Box::new(cx.listener(|this, _, _, cx| {
+                    this.save_mode_dropdown_open = false;
                     this.open_custom_folder_dialog(cx);
                 })),
                 on_toggle_preserve_structure: Box::new(cx.listener(|this, _, _, cx| {
+                    let from = usize::from(this.saved_preserve_structure);
                     this.saved_preserve_structure = !this.saved_preserve_structure;
+                    this.record_anim(
+                        ANIM_TOGGLE_PRESERVE_STRUCTURE,
+                        from,
+                        usize::from(this.saved_preserve_structure),
+                    );
                     if let OutputMode::CustomFolder {
                         preserve_structure, ..
                     } = &mut this.output_mode
@@ -2146,10 +2299,12 @@ impl Render for WorkspaceView {
                 })),
                 on_focus_text_field: Box::new(cx.listener(|this, field, window, cx| {
                     this.active_text_field = *field;
+                    this.save_mode_dropdown_open = false;
                     window.focus(&this.focus_handles.root, cx);
                     cx.notify();
                 })),
                 on_cta: Box::new(cx.listener(|this, _, window, cx| {
+                    this.save_mode_dropdown_open = false;
                     this.start_or_cancel_batch(window, cx);
                 })),
             }),
@@ -2230,6 +2385,40 @@ impl Render for WorkspaceView {
             .child(inter_card_gap_drag)
             .child(card1)
             .child(card2);
+
+        if self.save_mode_dropdown_open && !self.batch_running {
+            root = root.child(render_save_mode_dropdown_menu(
+                &theme,
+                self.output_mode.kind(),
+                self.save_mode_trigger_bounds.get(),
+                vp_size,
+                Box::new(cx.listener(|this, kind: &OutputModeKind, _, cx| {
+                    this.active_text_field = None;
+                    this.save_mode_dropdown_open = false;
+                    this.output_mode = match kind {
+                        OutputModeKind::Subfolder => OutputMode::Subfolder {
+                            name: this.saved_subfolder_name.clone(),
+                        },
+                        OutputModeKind::Suffix => OutputMode::Suffix {
+                            suffix: this.saved_suffix_name.clone(),
+                        },
+                        OutputModeKind::CustomFolder => OutputMode::CustomFolder {
+                            path: this.saved_custom_folder.clone(),
+                            preserve_structure: this.saved_preserve_structure,
+                        },
+                        OutputModeKind::Overwrite => OutputMode::Overwrite,
+                    };
+                    if this.has_completed_run {
+                        this.settings_dirty_after_run = true;
+                    }
+                    cx.notify();
+                })),
+                Box::new(cx.listener(|this, _, _, cx| {
+                    this.save_mode_dropdown_open = false;
+                    cx.notify();
+                })),
+            ));
+        }
 
         if let Some(summary) = &self.pending_overwrite {
             root = root.child(render_overwrite_modal(OverwriteModalProps {

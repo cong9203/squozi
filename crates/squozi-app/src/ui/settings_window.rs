@@ -21,7 +21,8 @@ use squozi_core::{
 
 use crate::images::{TITLEBAR_LOGO_LOGICAL_PX, load_titlebar_logo};
 use crate::platform::windows::{
-    WindowsEnvironment, configure_frameless_window_border, sync_window_theme_frame,
+    WindowsEnvironment, configure_frameless_window_border, reveal_window_after_first_frame,
+    sync_window_theme_frame,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::primitives::{
@@ -102,6 +103,7 @@ impl SettingsView {
         configure_frameless_window_border(window, os_env.is_win11);
         let resolved = settings.theme_mode.resolve(os_env.system_dark_mode);
         sync_window_theme_frame(window, os_env.is_win11, resolved.is_dark());
+        reveal_window_after_first_frame(window, false);
 
         let focus_root = cx.focus_handle();
         window.focus(&focus_root, cx);
@@ -1573,7 +1575,7 @@ impl SettingsView {
                             t,
                             "about-check-updates",
                             ButtonKind::Secondary,
-                            Some(Icon::Sparkle),
+                            None,
                             Some("Check for Updates".into()),
                             None,
                         )
@@ -1600,7 +1602,7 @@ impl SettingsView {
                 .child(disabled_button(
                     t,
                     "about-checking-updates",
-                    Some(Icon::Sparkle),
+                    None,
                     Some("Checking...".into()),
                     false,
                 ))
@@ -1635,7 +1637,7 @@ impl SettingsView {
                                 t,
                                 "about-download-update",
                                 ButtonKind::Primary,
-                                Some(Icon::Sparkle),
+                                None,
                                 Some("Download Update".into()),
                                 None,
                             )
@@ -1696,7 +1698,7 @@ impl SettingsView {
                         t,
                         "about-restart-update",
                         ButtonKind::Primary,
-                        Some(Icon::Sparkle),
+                        None,
                         Some("Restart & Update".into()),
                         None,
                     )
@@ -1708,7 +1710,7 @@ impl SettingsView {
                     disabled_button(
                         t,
                         "about-restart-update-blocked",
-                        Some(Icon::Sparkle),
+                        None,
                         Some("Restart & Update".into()),
                         true,
                     )
@@ -1750,7 +1752,7 @@ impl SettingsView {
                 .child(disabled_button(
                     t,
                     "about-check-updates-disabled",
-                    Some(Icon::Sparkle),
+                    None,
                     Some("Check for Updates".into()),
                     false,
                 ))

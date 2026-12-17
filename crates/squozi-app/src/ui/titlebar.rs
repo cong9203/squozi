@@ -33,6 +33,9 @@ use crate::ui::theme::{
 pub const CARD1_TIER1_HEIGHT: f32 = 40.0;
 pub const CARD1_TIER2_HEIGHT: f32 = 38.0;
 pub const CARD2_TOP_BAR_HEIGHT: f32 = 40.0;
+/// Top/left/bottom inset of Card 2's `28px` Settings button inside the `40px` bar so its
+/// corner radius (`RADIUS_CARD - SETTINGS_BTN_INSET = 6px`) is strictly concentric with Card 2.
+const SETTINGS_BTN_INSET: f32 = 6.0;
 
 pub struct Card1TopBarProps<'a> {
     pub theme: &'a Theme,
@@ -631,10 +634,9 @@ pub fn render_card2_top_bar(props: Card2TopBarProps<'_>, window: &Window) -> Div
                 .child(
                     div()
                         .flex()
-                        .items_start()
+                        .items_center()
                         .h_full()
-                        .pt(px(6.))
-                        .pl(px(6.))
+                        .pl(px(SETTINGS_BTN_INSET))
                         .flex_none()
                         .child({
                             let mut settings_btn = button(
@@ -648,7 +650,7 @@ pub fn render_card2_top_bar(props: Card2TopBarProps<'_>, window: &Window) -> Div
                             .relative()
                             .size(px(28.))
                             .px(px(0.))
-                            .rounded(px(RADIUS_CARD - 6.0))
+                            .rounded(px(RADIUS_CARD - SETTINGS_BTN_INSET))
                             .rounded_smoothing(CARD_SMOOTHING)
                             .on_click(move |_, window, cx| on_settings(&(), window, cx));
                             if props.update_available {

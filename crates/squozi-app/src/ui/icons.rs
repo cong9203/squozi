@@ -23,8 +23,8 @@ pub enum Icon {
     FolderOpen,
     CaretLeft,
     CaretRight,
+    CaretDown,
     Eye,
-    Sparkle,
     UploadSimple,
     Image,
 }
@@ -53,8 +53,8 @@ impl Icon {
         Self::FolderOpen,
         Self::CaretLeft,
         Self::CaretRight,
+        Self::CaretDown,
         Self::Eye,
-        Self::Sparkle,
         Self::UploadSimple,
         Self::Image,
     ];
@@ -77,8 +77,8 @@ impl Icon {
             Self::FolderOpen => phosphor!("folder-open-bold.svg"),
             Self::CaretLeft => phosphor!("caret-left-bold.svg"),
             Self::CaretRight => phosphor!("caret-right-bold.svg"),
+            Self::CaretDown => phosphor!("caret-down-bold.svg"),
             Self::Eye => phosphor!("eye-bold.svg"),
-            Self::Sparkle => phosphor!("sparkle-bold.svg"),
             Self::UploadSimple => phosphor!("upload-simple-bold.svg"),
             Self::Image => phosphor!("image-bold.svg"),
         }

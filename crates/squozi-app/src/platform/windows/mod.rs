@@ -22,6 +22,7 @@ const PERSONALIZE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\The
 
 pub use recycle::recycle_file_to_bin;
 
+const DWMWA_CLOAK: u32 = 13;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWA_BORDER_COLOR: u32 = 34;
@@ -84,6 +85,43 @@ pub fn configure_frameless_window_border(window: &Window, is_win11: bool) {
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &raw const margins);
     }
+}
+
+/// Cloaks or uncloaks the Win32 window via `DWMWA_CLOAK` (`13`).
+///
+/// While cloaked, DWM suppresses compositing to the screen even when the window is visible and
+/// painting its first DirectX 11 frame, preventing an unrendered white frame flash on startup.
+/// Non-fatal `DwmSetWindowAttribute` errors are ignored cleanly so a window can never stay stuck.
+pub fn set_window_cloaked(window: &Window, cloaked: bool) {
+    let Some(hwnd) = hwnd_from_window(window) else {
+        return;
+    };
+    let cloak_flag: i32 = i32::from(cloaked);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            (&raw const cloak_flag).cast::<c_void>(),
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+/// Reveals a window created with `WindowOptions { show: false, .. }` only after its first
+/// DirectX 11 frame has been rendered and presented, eliminating any startup white flash.
+pub fn reveal_window_after_first_frame(window: &mut Window, activate_app: bool) {
+    set_window_cloaked(window, true);
+    window.set_visible(true);
+    window.refresh();
+    window.on_next_frame(move |window, _cx| {
+        window.on_next_frame(move |window, cx| {
+            set_window_cloaked(window, false);
+            window.activate();
+            if activate_app {
+                cx.activate(true);
+            }
+        });
+    });
 }
 
 /// Syncs `DWMWA_USE_IMMERSIVE_DARK_MODE` and (on Windows 11) the subtle theme-matched

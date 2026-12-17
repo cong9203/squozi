@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum SurfaceStyle {
     /// Translucent optical glass (`15%` tint, `48px` blur, `20%` rim, `70%` shadow lift).
     Transparent,
-    /// Balanced frosted glass (`50%` tint, `48px` blur, `20%` rim, `70%` shadow lift).
+    /// Balanced frosted glass (`50%` tint, `10px` blur, `20%` rim, `70%` shadow lift).
     #[default]
     Frosted,
     /// Opaque solid surface (`0px` blur, `10%` specular rim, `120%` shadow lift).
@@ -64,7 +64,7 @@ impl SurfaceStyle {
                 shadow_lift: 0.70,
             },
             Self::Frosted => GlassParams {
-                blur_sigma: 48.0,
+                blur_sigma: 10.0,
                 glass_opacity: 0.50,
                 glow_intensity: 0.35,
                 specular_rim: 0.20,
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(frosted.specular_rim, 0.20);
         assert_eq!(frosted.glow_intensity, 0.35);
         assert_eq!(frosted.shadow_lift, 0.70);
-        assert_eq!(frosted.blur_sigma, 48.0);
+        assert_eq!(frosted.blur_sigma, 10.0);
         assert_eq!(GlassParams::default(), frosted);
 
         let solid = SurfaceStyle::Solid.glass_params();
@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(clamped.shadow_lift, GlassParams::default().shadow_lift);
 
         let base = GlassParams::default();
-        assert_eq!(base.blur_sigma, 48.0);
+        assert_eq!(base.blur_sigma, 10.0);
         assert_eq!(base.glass_opacity, 0.50);
         assert_eq!(base.specular_rim, 0.20);
         assert_eq!(base.shadow_lift, 0.70);

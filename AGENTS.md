@@ -57,5 +57,29 @@ Read the relevant file in `docs/` before modifying any subsystem:
   - **Light clean:** Remove stale build caches (e.g., `target/debug/incremental` or an unused profile via `cargo clean --release` / `cargo clean --profile dev`) to avoid full `gpui-ce` rebuilds.
   - **Full clean:** Run `cargo clean` to reclaim all of `target/`.
 - **Strict Confirmation Rule:** NEVER delete files or run `cargo clean` automatically without explicit user approval in that turn.
+## Release Workflow (`v0.1.x+`)
 
+When the Product Owner requests a new release (e.g., `v0.1.1`), follow this exact sequence:
+
+1. **Version Bump & Notes:**
+   - Bump `version` in root `Cargo.toml` and update `PROGRESS.md`.
+2. **Pre-Release Check Gate:**
+   - Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo tree -p squozi-core` (must remain 0 forbidden deps).
+3. **Build & Package:**
+   - Run `powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1`.
+   - Verify all 4 release artifacts exist:
+     - `dist/velopack/Squozi-win-<version>-Setup.exe`
+     - `dist/velopack/Squozi-<version>-full.nupkg`
+     - `dist/velopack/releases.win.json`
+     - `dist/Squozi-<version>-win-x64-portable.zip`
+4. **Mandatory Approval Gate (STOP Before Publishing):**
+   - Present the Check Gate summary, artifact sizes, and draft Release Notes to the Product Owner.
+   - **NEVER** run `git push` or `gh release create` without explicit confirmation.
+5. **Tag, Push & Publish (After Approval):**
+   - Commit and tag: `git add -A && git commit -m "chore(release): v<version>" && git tag -a v<version> -m "Squozi v<version>"`
+   - Push: `git push origin main --tags`
+   - Publish via GitHub CLI (`gh`):
+     `gh release create v<version> --title "Squozi v<version>" --notes "<approved_notes>" dist/velopack/Squozi-win-Setup.exe dist/velopack/Squozi-<version>-full.nupkg dist/velopack/releases.win.json dist/Squozi-<version>-win-x64-portable.zip`
+6. **Disk Check:**
+   - Report total workspace and `target/` size per the 10.00 GB policy (never auto-delete).
 

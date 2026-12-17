@@ -58,7 +58,7 @@ fn run_app(cx: &mut App) {
     ]);
 
     let bounds = Bounds::centered(None, size(px(1200.), px(760.)), cx);
-    let options = WindowOptions::default()
+    let mut options = WindowOptions::default()
         .window_bounds(WindowBounds::Windowed(bounds))
         .window_min_size(size(px(960.), px(640.)))
         .is_resizable(true)
@@ -68,6 +68,9 @@ fn run_app(cx: &mut App) {
             appears_transparent: true,
             ..Default::default()
         }));
+    // Create hidden so DWM dark/rounded/border attributes and Frame 1 paint under DWMWA_CLOAK
+    // before the window becomes visible (eliminates the Windows startup white-frame flash).
+    options.show = false;
 
     if let Err(err) = cx.open_window(options, |window, cx| {
         cx.new(|cx| WorkspaceView::new(window, cx))
@@ -76,7 +79,6 @@ fn run_app(cx: &mut App) {
         cx.quit();
         return;
     }
-    cx.activate(true);
 
     if let Some(raw_ms) = std::env::var_os("SQUOZI_SMOKE_EXIT_MS") {
         let ms = raw_ms
