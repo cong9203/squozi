@@ -24,6 +24,16 @@ use crate::images::decoded_to_preview_render_image;
 
 /// Maximum number of full-resolution decoded source images cached in RAM.
 pub const MAX_DECODED_CACHE_ENTRIES: usize = 3;
+/// Automatic memory-pressure RAM budget (`128 MB`) for decoded Live Preview cache entries.
+/// Non-active cached entries are automatically evicted when total RAM exceeds this threshold.
+pub const MAX_PREVIEW_CACHE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Live snapshot of the Live Preview RAM cache footprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PreviewCacheStats {
+    pub total_bytes: u64,
+    pub entry_count: usize,
+}
 
 /// Cached full-resolution decoded source image plus its cached `<= 2560px` Original texture.
 #[derive(Clone)]
@@ -36,19 +46,39 @@ pub struct CachedSource<T = Arc<RenderImage>> {
     pub orig_texture: T,
 }
 
-/// Bounded LRU cache (`<= MAX_DECODED_CACHE_ENTRIES`) for decoded source images.
+impl<T> CachedSource<T> {
+    /// Exact RAM byte footprint of this cached entry (full-res decoded pixel buffer + preview
+    /// display BGRA texture).
+    #[must_use]
+    pub fn memory_bytes(&self) -> u64 {
+        let decoded_bytes = self.decoded.pixels.as_bytes().len() as u64;
+        let texture_bytes =
+            u64::from(self.orig_display_width) * u64::from(self.orig_display_height) * 4;
+        decoded_bytes.saturating_add(texture_bytes)
+    }
+}
+
+/// Bounded LRU cache (`<= MAX_DECODED_CACHE_ENTRIES` and `<= MAX_PREVIEW_CACHE_BYTES`) for
+/// decoded source images with automatic memory-pressure eviction.
 #[derive(Default)]
 pub struct DecodedCache<T = Arc<RenderImage>> {
     entries: VecDeque<CachedSource<T>>,
     capacity: usize,
+    max_bytes: u64,
 }
 
 impl<T: Clone> DecodedCache<T> {
     #[must_use]
     pub fn new(capacity: usize) -> Self {
+        Self::with_byte_budget(capacity, MAX_PREVIEW_CACHE_BYTES)
+    }
+
+    #[must_use]
+    pub fn with_byte_budget(capacity: usize, max_bytes: u64) -> Self {
         Self {
             entries: VecDeque::with_capacity(capacity.max(1)),
             capacity: capacity.max(1),
+            max_bytes: max_bytes.max(1),
         }
     }
 
@@ -56,6 +86,19 @@ impl<T: Clone> DecodedCache<T> {
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Returns the exact total RAM bytes and image count currently held in the cache.
+    #[must_use]
+    pub fn stats(&self) -> PreviewCacheStats {
+        let total_bytes = self
+            .entries
+            .iter()
+            .fold(0_u64, |acc, e| acc.saturating_add(e.memory_bytes()));
+        PreviewCacheStats {
+            total_bytes,
+            entry_count: self.entries.len(),
+        }
     }
 
     /// Looks up `path`, promoting it to the most-recently-used position if found.
@@ -67,15 +110,20 @@ impl<T: Clone> DecodedCache<T> {
         Some(cloned)
     }
 
-    /// Inserts or updates an entry, evicting the least-recently-used entry if over capacity.
+    /// Inserts or updates an entry, evicting the least-recently-used non-active entries whenever
+    /// either the entry count cap OR the RAM byte budget is exceeded.
     pub fn insert(&mut self, entry: CachedSource<T>) {
         if let Some(pos) = self.entries.iter().position(|e| e.path == entry.path) {
             self.entries.remove(pos);
         }
-        while self.entries.len() >= self.capacity {
+        self.entries.push_back(entry);
+        // Always keep at least the newly inserted active entry (`entries.len() > 1`),
+        // shedding oldest non-active entries under entry-count or memory pressure.
+        while self.entries.len() > 1
+            && (self.entries.len() > self.capacity || self.stats().total_bytes > self.max_bytes)
+        {
             self.entries.pop_front();
         }
-        self.entries.push_back(entry);
     }
 
     /// Clears all cached entries safely (any cloned `Arc<DecodedImage>` in flight stays valid).
@@ -137,6 +185,7 @@ pub struct CompressedPreview {
 pub enum PreviewEvent {
     OriginalReady(Box<OriginalPreview>),
     CompressedReady(Box<CompressedPreview>),
+    CacheStatsUpdated(PreviewCacheStats),
     Error {
         request_id: u64,
         item_id: u64,
@@ -193,6 +242,7 @@ fn preview_thread_loop(cmd_rx: Receiver<PreviewCommand>, evt_tx: Sender<PreviewE
             PreviewCommand::ClearCache => {
                 cache.clear();
                 *latest = None;
+                let _ = evt_tx.send(PreviewEvent::CacheStatsUpdated(cache.stats()));
             }
             PreviewCommand::Render(req) => {
                 if !req.cancel.load(Ordering::Relaxed) {
@@ -261,6 +311,7 @@ fn execute_preview(
             orig_texture,
         };
         cache.insert(entry.clone());
+        let _ = evt_tx.send(PreviewEvent::CacheStatsUpdated(cache.stats()));
         entry
     };
 
@@ -363,6 +414,67 @@ mod tests {
         cache.clear();
         assert_eq!(cache.len(), 0);
         assert_eq!(held.decoded.width, 4);
+    }
+
+    fn dummy_entry_with_size(name: &str, w: u32, h: u32) -> CachedSource<()> {
+        let pixel_bytes = (w as usize) * (h as usize) * 4;
+        CachedSource {
+            path: PathBuf::from(name),
+            decoded: Arc::new(DecodedImage {
+                width: w,
+                height: h,
+                pixels: PixelBuffer::Rgba8(vec![0; pixel_bytes]),
+                format: InputFormat::Png,
+                has_alpha: true,
+                metadata: RawMetadata::default(),
+            }),
+            original_bytes: 128,
+            orig_display_width: w,
+            orig_display_height: h,
+            orig_texture: (),
+        }
+    }
+
+    #[test]
+    fn decoded_cache_byte_accounting_and_memory_pressure_eviction() {
+        // Each 100x100 RGBA entry = 40_000 (decoded) + 40_000 (texture) = 80_000 bytes.
+        let entry_size = dummy_entry_with_size("probe.png", 100, 100).memory_bytes();
+        assert_eq!(entry_size, 80_000);
+
+        // Budget of 180_000 bytes allows 2 entries (160_000) but must evict oldest on 3rd.
+        let mut cache = DecodedCache::with_byte_budget(MAX_DECODED_CACHE_ENTRIES, 180_000);
+        cache.insert(dummy_entry_with_size("a.png", 100, 100));
+        cache.insert(dummy_entry_with_size("b.png", 100, 100));
+        assert_eq!(
+            cache.stats(),
+            PreviewCacheStats {
+                total_bytes: 160_000,
+                entry_count: 2,
+            }
+        );
+
+        // Inserting c.png pushes to 240_000 > 180_000 -> evicts oldest non-active (a.png).
+        cache.insert(dummy_entry_with_size("c.png", 100, 100));
+        assert_eq!(
+            cache.stats(),
+            PreviewCacheStats {
+                total_bytes: 160_000,
+                entry_count: 2,
+            }
+        );
+        assert!(cache.get(Path::new("a.png")).is_none());
+        assert!(cache.get(Path::new("b.png")).is_some());
+        assert!(cache.get(Path::new("c.png")).is_some());
+
+        // Clear resets byte accounting cleanly to 0 B / 0 entries.
+        cache.clear();
+        assert_eq!(
+            cache.stats(),
+            PreviewCacheStats {
+                total_bytes: 0,
+                entry_count: 0,
+            }
+        );
     }
 
     #[test]

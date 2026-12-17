@@ -299,78 +299,6 @@ pub fn raised_segmented_control(
         .child(row)
 }
 
-/// Container track for a segmented control (`Light | Dark | System`, `Card | Compact`...).
-#[must_use]
-pub fn segmented_track(t: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(2.))
-        .p(px(2.))
-        .w_full()
-        .rounded(px(RADIUS_CONTROL))
-        .bg(t.surface_subtle)
-        .border_1()
-        .border_color(t.border_hairline)
-}
-
-/// One option of a segmented control (equal-width).
-#[must_use]
-pub fn segment_option(
-    t: &Theme,
-    id: impl Into<ElementId>,
-    label: &'static str,
-    selected: bool,
-    focus: Option<&FocusHandle>,
-) -> Stateful<Div> {
-    let accent = t.accent_core;
-    let hover = t.surface_hover;
-    let mut el = div()
-        .id(id)
-        .flex_1()
-        .h(px(26.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.))
-        .border(px(FOCUS_RING_PX))
-        .border_color(if selected {
-            t.border_hairline
-        } else {
-            transparent()
-        })
-        .bg(if selected {
-            t.surface_control
-        } else {
-            transparent()
-        })
-        .font_family(FONT_UI)
-        .text_size(px(TEXT_CONTROL))
-        .line_height(px(LINE_HEIGHT_CONTROL))
-        .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(if selected {
-            t.text_primary
-        } else {
-            t.text_secondary
-        })
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .focus_visible(move |s| s.border_color(accent))
-        .child(label);
-    if !selected {
-        el = el.hover(move |s| s.bg(hover));
-    }
-    if let Some(handle) = focus {
-        el = el.track_focus(handle);
-    }
-    el
-}
-
 /// macOS-inspired full-pill toggle switch (`38x20` track, elongated `20x16` white capsule thumb)
 /// with smooth horizontal slide animation when `anim.gen > 0`.
 #[must_use]
@@ -460,23 +388,6 @@ pub fn toggle_switch_animated(
         el = el.track_focus(handle);
     }
     el
-}
-
-/// Static wrapper around [`toggle_switch_animated`] for views without transition tracking.
-#[must_use]
-pub fn toggle_switch(
-    t: &Theme,
-    id: &'static str,
-    checked: bool,
-    focus: Option<&FocusHandle>,
-) -> Stateful<Div> {
-    toggle_switch_animated(
-        t,
-        id,
-        checked,
-        ControlAnimState::static_at(usize::from(checked)),
-        focus,
-    )
 }
 
 /// Circular accent swatch (`22px` dot inside a `1.5px` selection ring).

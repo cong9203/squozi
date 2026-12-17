@@ -27,6 +27,12 @@ pub enum Icon {
     Eye,
     UploadSimple,
     Image,
+    SlidersHorizontal,
+    Palette,
+    ShieldCheck,
+    Gauge,
+    Info,
+    SpinnerRing,
 }
 
 macro_rules! phosphor {
@@ -57,6 +63,12 @@ impl Icon {
         Self::Eye,
         Self::UploadSimple,
         Self::Image,
+        Self::SlidersHorizontal,
+        Self::Palette,
+        Self::ShieldCheck,
+        Self::Gauge,
+        Self::Info,
+        Self::SpinnerRing,
     ];
 
     #[must_use]
@@ -81,6 +93,12 @@ impl Icon {
             Self::Eye => phosphor!("eye-bold.svg"),
             Self::UploadSimple => phosphor!("upload-simple-bold.svg"),
             Self::Image => phosphor!("image-bold.svg"),
+            Self::SlidersHorizontal => phosphor!("sliders-horizontal-bold.svg"),
+            Self::Palette => phosphor!("palette-bold.svg"),
+            Self::ShieldCheck => phosphor!("shield-check-bold.svg"),
+            Self::Gauge => phosphor!("gauge-bold.svg"),
+            Self::Info => phosphor!("info-bold.svg"),
+            Self::SpinnerRing => phosphor!("spinner-ring.svg"),
         }
     }
 }

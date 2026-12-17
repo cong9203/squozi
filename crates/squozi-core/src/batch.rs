@@ -14,8 +14,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::error::CoreError;
-use crate::imaging::{check_cancelled, compress_bytes};
+use crate::imaging::{check_cancelled, compress_bytes, detect_format};
 use crate::presets::{CompressionSettings, ExecutionMode, TargetFormat};
+use crate::settings::ExistingFilePolicy;
 use crate::state::{DEFAULT_FILENAME_SUFFIX, DEFAULT_SUBFOLDER_NAME, OutputMode, QueueItemStatus};
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -210,6 +211,35 @@ impl DestinationRegistry {
         Self::default()
     }
 
+    /// Atomically reserves a destination path according to `policy`:
+    /// - [`ExistingFilePolicy::AutoRename`]: reserves `name.ext`, `name (1).ext`, ...
+    /// - [`ExistingFilePolicy::SkipExisting`]: returns `None` if `base_path` already exists on
+    ///   disk or was already reserved in this batch; otherwise reserves `base_path`.
+    #[must_use]
+    pub fn reserve_path_with_policy(
+        &self,
+        target: &ResolvedOutputTarget,
+        policy: ExistingFilePolicy,
+    ) -> Option<PathBuf> {
+        match policy {
+            ExistingFilePolicy::AutoRename => Some(self.reserve_unique_path(target)),
+            ExistingFilePolicy::SkipExisting => {
+                let mut guard = self
+                    .reserved
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let base = target.base_path();
+                let base_key = normalize_collision_key(&base);
+                if guard.contains(&base_key) || base.exists() {
+                    None
+                } else {
+                    guard.insert(base_key);
+                    Some(base)
+                }
+            }
+        }
+    }
+
     /// Atomically reserves the first available destination path that neither exists on disk
     /// nor has been reserved by another worker thread in this batch.
     #[must_use]
@@ -358,23 +388,19 @@ pub struct BatchItemOutcome {
     pub output_path: Option<PathBuf>,
 }
 
-/// Processes one image end-to-end in Batch mode with an injected Recycle Bin callback for
-/// `OutputMode::Overwrite`:
-/// read -> `compress_bytes(..., ExecutionMode::Batch, cancel)` -> `Already Optimized` check ->
-/// collision reservation -> atomic `.squozi.tmp` write + (optional recycle) + rename.
+/// Processes one image end-to-end in Batch mode with configurable [`ExistingFilePolicy`] and an
+/// injected Recycle Bin callback for `OutputMode::Overwrite`.
 ///
-/// Safety invariant for `OutputMode::Overwrite`:
-/// - `Already Optimized` (`!format_changed && compressed >= original`) returns `Optimized`
-///   without writing a temp file or calling `recycle_fn`.
-/// - Compressed bytes are written to a sibling `.squozi.tmp` (guarded by `TempFileGuard`)
-///   BEFORE calling `recycle_fn(&source_path)`.
-/// - If `cancel` is set or `recycle_fn` fails, `TempFileGuard` deletes `.squozi.tmp`, the
-///   original file remains untouched, and an error is returned.
-pub fn process_batch_item_with_recycler<F>(
+/// When `existing_file_policy == ExistingFilePolicy::SkipExisting` for non-Overwrite modes,
+/// destination collisions are checked immediately after magic-byte format detection—BEFORE
+/// decoding/encoding or creating any `.squozi.tmp` file.
+#[allow(clippy::too_many_arguments)]
+pub fn process_batch_item_with_policy_and_recycler<F>(
     source_path: &Path,
     relative_subpath: Option<&Path>,
     settings: &CompressionSettings,
     output_mode: &OutputMode,
+    existing_file_policy: ExistingFilePolicy,
     registry: &DestinationRegistry,
     cancel: Option<&AtomicBool>,
     recycle_fn: F,
@@ -389,6 +415,30 @@ where
     let original_bytes = source_bytes.len() as u64;
 
     check_cancelled(cancel)?;
+
+    // Early short-circuit for SkipExisting (non-Overwrite modes): check collision before
+    // decoding/encoding or creating any `.squozi.tmp` file.
+    let pre_reserved_dest = if !matches!(output_mode, OutputMode::Overwrite)
+        && existing_file_policy == ExistingFilePolicy::SkipExisting
+    {
+        let input_fmt = detect_format(&source_bytes)?;
+        let target_fmt = settings.resolve_target_format(input_fmt);
+        let target = resolve_output_target(source_path, relative_subpath, target_fmt, output_mode)?;
+        match registry.reserve_path_with_policy(&target, ExistingFilePolicy::SkipExisting) {
+            Some(dest) => Some(dest),
+            None => {
+                return Ok(BatchItemOutcome {
+                    status: QueueItemStatus::Optimized,
+                    original_bytes,
+                    compressed_bytes: original_bytes,
+                    format_changed: false,
+                    output_path: None,
+                });
+            }
+        }
+    } else {
+        None
+    };
 
     let output = compress_bytes(&source_bytes, settings, ExecutionMode::Batch, cancel)?;
     let is_already_optimized =
@@ -506,7 +556,21 @@ where
         }
 
         // Subfolder / CustomFolder: copy original bytes verbatim so output folder is complete.
-        let dest = registry.reserve_unique_path(&target);
+        let dest = match pre_reserved_dest {
+            Some(p) => p,
+            None => match registry.reserve_path_with_policy(&target, existing_file_policy) {
+                Some(p) => p,
+                None => {
+                    return Ok(BatchItemOutcome {
+                        status: QueueItemStatus::Optimized,
+                        original_bytes,
+                        compressed_bytes: original_bytes,
+                        format_changed: false,
+                        output_path: None,
+                    });
+                }
+            },
+        };
         write_bytes_atomically(&dest, &source_bytes, cancel)?;
         return Ok(BatchItemOutcome {
             status: QueueItemStatus::Optimized,
@@ -517,7 +581,21 @@ where
         });
     }
 
-    let dest = registry.reserve_unique_path(&target);
+    let dest = match pre_reserved_dest {
+        Some(p) => p,
+        None => match registry.reserve_path_with_policy(&target, existing_file_policy) {
+            Some(p) => p,
+            None => {
+                return Ok(BatchItemOutcome {
+                    status: QueueItemStatus::Optimized,
+                    original_bytes,
+                    compressed_bytes: original_bytes,
+                    format_changed: false,
+                    output_path: None,
+                });
+            }
+        },
+    };
     write_bytes_atomically(&dest, &output.bytes, cancel)?;
     Ok(BatchItemOutcome {
         status: QueueItemStatus::Done,
@@ -526,6 +604,32 @@ where
         format_changed: output.format_changed,
         output_path: Some(dest),
     })
+}
+
+/// Processes one image end-to-end in Batch mode with [`ExistingFilePolicy::AutoRename`] and an
+/// injected Recycle Bin callback for `OutputMode::Overwrite`.
+pub fn process_batch_item_with_recycler<F>(
+    source_path: &Path,
+    relative_subpath: Option<&Path>,
+    settings: &CompressionSettings,
+    output_mode: &OutputMode,
+    registry: &DestinationRegistry,
+    cancel: Option<&AtomicBool>,
+    recycle_fn: F,
+) -> Result<BatchItemOutcome, CoreError>
+where
+    F: Fn(&Path) -> Result<(), CoreError>,
+{
+    process_batch_item_with_policy_and_recycler(
+        source_path,
+        relative_subpath,
+        settings,
+        output_mode,
+        ExistingFilePolicy::AutoRename,
+        registry,
+        cancel,
+        recycle_fn,
+    )
 }
 
 /// Processes one image end-to-end in Batch mode (non-Overwrite modes; `Overwrite` requires
@@ -950,6 +1054,72 @@ mod tests {
         );
         assert!(matches!(cancel_res, Err(CoreError::Cancelled)));
         assert_eq!(cancel_calls.load(Ordering::Relaxed), 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn existing_file_policy_skip_existing_preserves_target_and_auto_rename_appends_suffix() {
+        let dir = unique_temp_dir("existing_policy");
+        let src = dir.join("sample.bmp");
+        fs::write(&src, make_bmp_bytes(24, 24)).expect("write bmp");
+
+        let out_dir = dir.join("Squozi");
+        fs::create_dir_all(&out_dir).expect("mkdir out");
+        let existing_dest = out_dir.join("sample.jpg");
+        let sentinel = b"EXISTING-SENTINEL-DO-NOT-TOUCH";
+        fs::write(&existing_dest, sentinel).expect("write sentinel");
+
+        let settings = CompressionSettings {
+            preset: CompressionPreset::Balanced,
+            output_format: OutputFormat::Jpeg,
+            ..CompressionSettings::default()
+        };
+        let mode = OutputMode::default_subfolder();
+
+        // 1. SkipExisting: leaves existing destination file untouched and returns output_path = None.
+        let skip_registry = DestinationRegistry::new();
+        let skip_outcome = process_batch_item_with_policy_and_recycler(
+            &src,
+            None,
+            &settings,
+            &mode,
+            ExistingFilePolicy::SkipExisting,
+            &skip_registry,
+            None,
+            |_| unreachable!("not overwrite"),
+        )
+        .expect("skip existing succeeds");
+        assert!(skip_outcome.output_path.is_none());
+        assert_eq!(
+            fs::read(&existing_dest).expect("read sentinel"),
+            sentinel,
+            "SkipExisting must never modify existing destination file"
+        );
+        assert!(
+            !out_dir.join("sample (1).jpg").exists(),
+            "SkipExisting must not create renamed sibling"
+        );
+
+        // 2. AutoRename: leaves original sentinel untouched and writes `sample (1).jpg`.
+        let rename_registry = DestinationRegistry::new();
+        let rename_outcome = process_batch_item_with_policy_and_recycler(
+            &src,
+            None,
+            &settings,
+            &mode,
+            ExistingFilePolicy::AutoRename,
+            &rename_registry,
+            None,
+            |_| unreachable!("not overwrite"),
+        )
+        .expect("auto rename succeeds");
+        assert_eq!(
+            rename_outcome.output_path,
+            Some(out_dir.join("sample (1).jpg"))
+        );
+        assert_eq!(fs::read(&existing_dest).expect("read sentinel"), sentinel);
+        assert!(out_dir.join("sample (1).jpg").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

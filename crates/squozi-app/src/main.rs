@@ -17,9 +17,90 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, KeyBinding, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, prelude::*,
-    px, size,
+    App, Bounds, KeyBinding, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, point,
+    prelude::*, px, size,
 };
+use squozi_core::{SavedWindowBounds, load_settings, resolve_settings_paths};
+
+pub const MAIN_DEFAULT_WIDTH: u32 = 1200;
+pub const MAIN_DEFAULT_HEIGHT: u32 = 760;
+pub const MAIN_MIN_WIDTH: u32 = 960;
+pub const MAIN_MIN_HEIGHT: u32 = 640;
+
+/// Clamps persisted window bounds onto the intersecting (or nearest) connected display so
+/// Squozi never restores off-screen after disconnecting an external monitor.
+#[must_use]
+pub fn clamp_saved_window_bounds(
+    saved: SavedWindowBounds,
+    displays: &[(i32, i32, u32, u32)],
+    min_w: u32,
+    min_h: u32,
+) -> Option<SavedWindowBounds> {
+    if displays.is_empty()
+        || saved.width < min_w
+        || saved.height < min_h
+        || saved.x <= -16_000
+        || saved.y <= -16_000
+    {
+        return None;
+    }
+
+    let sw = saved.width as i64;
+    let sh = saved.height as i64;
+    let sx1 = i64::from(saved.x);
+    let sy1 = i64::from(saved.y);
+    let sx2 = sx1 + sw;
+    let sy2 = sy1 + sh;
+    let scx = sx1 + sw / 2;
+    let scy = sy1 + sh / 2;
+
+    // Pick display with greatest overlap area; if none overlap (disconnected monitor), pick nearest center.
+    let mut best_display = displays[0];
+    let mut best_overlap: i64 = -1;
+    let mut best_dist_sq: i128 = i128::MAX;
+
+    for &d in displays {
+        let (dx, dy, dw, dh) = d;
+        if dw == 0 || dh == 0 {
+            continue;
+        }
+        let dx1 = i64::from(dx);
+        let dy1 = i64::from(dy);
+        let dx2 = dx1 + i64::from(dw);
+        let dy2 = dy1 + i64::from(dh);
+        let ox = (sx2.min(dx2) - sx1.max(dx1)).max(0);
+        let oy = (sy2.min(dy2) - sy1.max(dy1)).max(0);
+        let overlap = ox * oy;
+        if overlap > best_overlap && overlap > 0 {
+            best_overlap = overlap;
+            best_display = d;
+        } else if best_overlap <= 0 {
+            let dcx = dx1 + i64::from(dw) / 2;
+            let dcy = dy1 + i64::from(dh) / 2;
+            let dist_sq = i128::from(scx - dcx).pow(2) + i128::from(scy - dcy).pow(2);
+            if dist_sq < best_dist_sq {
+                best_dist_sq = dist_sq;
+                best_display = d;
+            }
+        }
+    }
+
+    let (dx, dy, dw, dh) = best_display;
+    let width = saved.width.clamp(min_w, dw.max(min_w));
+    let height = saved.height.clamp(min_h, dh.max(min_h));
+    let max_x = dx + dw.saturating_sub(width) as i32;
+    let max_y = dy + dh.saturating_sub(height) as i32;
+    let x = saved.x.clamp(dx, max_x.max(dx));
+    let y = saved.y.clamp(dy, max_y.max(dy));
+
+    Some(SavedWindowBounds {
+        x,
+        y,
+        width,
+        height,
+        maximized: saved.maximized,
+    })
+}
 
 use crate::ui::workspace::WORKSPACE_KEY_CONTEXT;
 use crate::ui::{FocusNext, FocusPrevious, TogglePreview, ToggleQueue, WorkspaceView};
@@ -57,10 +138,60 @@ fn run_app(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrevious, Some(WORKSPACE_KEY_CONTEXT)),
     ]);
 
-    let bounds = Bounds::centered(None, size(px(1200.), px(760.)), cx);
+    let settings_paths = resolve_settings_paths();
+    let loaded = load_settings(&settings_paths);
+    let initial_window_bounds = if loaded.settings.remember_window_bounds
+        && let Some(saved) = loaded.settings.window_bounds
+    {
+        let display_rects: Vec<(i32, i32, u32, u32)> = cx
+            .displays()
+            .into_iter()
+            .map(|d| {
+                let b = d.visible_bounds();
+                (
+                    f32::from(b.origin.x).round() as i32,
+                    f32::from(b.origin.y).round() as i32,
+                    f32::from(b.size.width).max(0.0).round() as u32,
+                    f32::from(b.size.height).max(0.0).round() as u32,
+                )
+            })
+            .collect();
+        if let Some(clamped) =
+            clamp_saved_window_bounds(saved, &display_rects, MAIN_MIN_WIDTH, MAIN_MIN_HEIGHT)
+        {
+            let rect = Bounds::new(
+                point(px(clamped.x as f32), px(clamped.y as f32)),
+                size(px(clamped.width as f32), px(clamped.height as f32)),
+            );
+            if clamped.maximized {
+                WindowBounds::Maximized(rect)
+            } else {
+                WindowBounds::Windowed(rect)
+            }
+        } else {
+            WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(
+                    px(MAIN_DEFAULT_WIDTH as f32),
+                    px(MAIN_DEFAULT_HEIGHT as f32),
+                ),
+                cx,
+            ))
+        }
+    } else {
+        WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(
+                px(MAIN_DEFAULT_WIDTH as f32),
+                px(MAIN_DEFAULT_HEIGHT as f32),
+            ),
+            cx,
+        ))
+    };
+
     let mut options = WindowOptions::default()
-        .window_bounds(WindowBounds::Windowed(bounds))
-        .window_min_size(size(px(960.), px(640.)))
+        .window_bounds(initial_window_bounds)
+        .window_min_size(size(px(MAIN_MIN_WIDTH as f32), px(MAIN_MIN_HEIGHT as f32)))
         .is_resizable(true)
         .is_minimizable(true)
         .titlebar(Some(TitlebarOptions {
@@ -226,5 +357,52 @@ mod tests {
             cx.quit();
         });
         assert!(verified.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn clamp_saved_window_bounds_recovers_offscreen_and_rejects_minimized() {
+        let displays = vec![(0, 0, 1920, 1040)];
+
+        // Off-screen coordinates from a disconnected right-hand monitor clamp back onto primary.
+        let offscreen = SavedWindowBounds {
+            x: 2400,
+            y: 120,
+            width: 1200,
+            height: 760,
+            maximized: false,
+        };
+        let clamped =
+            clamp_saved_window_bounds(offscreen, &displays, MAIN_MIN_WIDTH, MAIN_MIN_HEIGHT)
+                .expect("clamped back onto primary display");
+        assert_eq!(clamped.x, 1920 - 1200);
+        assert_eq!(clamped.y, 120);
+        assert_eq!(clamped.width, 1200);
+        assert_eq!(clamped.height, 760);
+
+        // Windows minimized/iconic sentinel (-32000, -32000) is rejected.
+        let minimized = SavedWindowBounds {
+            x: -32_000,
+            y: -32_000,
+            width: 160,
+            height: 28,
+            maximized: false,
+        };
+        assert!(
+            clamp_saved_window_bounds(minimized, &displays, MAIN_MIN_WIDTH, MAIN_MIN_HEIGHT)
+                .is_none()
+        );
+
+        // Valid coordinates on a secondary monitor stay on that monitor.
+        let dual = vec![(0, 0, 1920, 1040), (1920, 0, 2560, 1400)];
+        let on_second = SavedWindowBounds {
+            x: 2100,
+            y: 100,
+            width: 1280,
+            height: 800,
+            maximized: true,
+        };
+        let kept = clamp_saved_window_bounds(on_second, &dual, MAIN_MIN_WIDTH, MAIN_MIN_HEIGHT)
+            .expect("stays on second monitor");
+        assert_eq!(kept, on_second);
     }
 }

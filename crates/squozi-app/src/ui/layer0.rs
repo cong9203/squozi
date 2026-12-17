@@ -177,6 +177,66 @@ pub fn build_layer0_image(key: Layer0Key) -> Result<Arc<RenderImage>, SquoziErro
     )
 }
 
+/// Renders straight RGBA bytes (`164x104` padded) for `SettingsWindow`'s Layer 2 glass sidebar:
+/// clean theme-matched base with a very subtle accent ambient tint anchored at the bottom-left
+/// corner `(0.12W, 0.94H)` when `ambient_tint_enabled == true`.
+#[must_use]
+pub fn render_sidebar_ambient_rgba(key: Layer0Key) -> Vec<u8> {
+    let (w, h) = (LAYER0_WIDTH as usize, LAYER0_HEIGHT as usize);
+    let pad = LAYER0_PAD as usize;
+    let (tex_w, tex_h) = (
+        LAYER0_TEXTURE_WIDTH as usize,
+        LAYER0_TEXTURE_HEIGHT as usize,
+    );
+    let base_rgba = key.canvas_tone.base_canvas_bg(key.theme);
+    if !key.ambient_tint_enabled {
+        let mut rgba = vec![0_u8; tex_w * tex_h * 4];
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            *pixel = [base_rgba.r, base_rgba.g, base_rgba.b, 255];
+        }
+        return rgba;
+    }
+
+    let accent = key.accent.palette(key.theme).core.to_rgb_f32();
+    let base = base_rgba.to_rgb_f32();
+    // Keep the Settings sidebar tint gentler than the main workspace so navigation text stays crisp.
+    let peak = if key.theme.is_dark() { 0.24 } else { 0.18 };
+    let (wf, hf) = (w as f32, h as f32);
+    // Bottom-left anchored elliptical ambient glow.
+    let (cx, cy, rx, ry) = (0.12 * wf, 0.94 * hf, 0.92 * wf, 0.64 * hf);
+
+    let mut rgba = vec![255_u8; tex_w * tex_h * 4];
+    for ty in 0..tex_h {
+        let y = ty.saturating_sub(pad).min(h - 1);
+        let yf = y as f32 + 0.5;
+        for tx in 0..tex_w {
+            let x = tx.saturating_sub(pad).min(w - 1);
+            let xf = x as f32 + 0.5;
+            let d = (((xf - cx) / rx).powi(2) + ((yf - cy) / ry).powi(2)).sqrt();
+            let alpha = peak * ambient_glow_falloff(d);
+            let mut rgb = [0.0_f32; 3];
+            for i in 0..3 {
+                rgb[i] = base[i] * (1.0 - alpha) + accent[i] * alpha;
+            }
+            if let Some(out) = rgba.get_mut((ty * tex_w + tx) * 4..(ty * tex_w + tx) * 4 + 3) {
+                for (dst, src) in out.iter_mut().zip(rgb) {
+                    *dst = (src.clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+            }
+        }
+    }
+    rgba
+}
+
+/// Builds the GPU image for `SettingsWindow`'s Layer 2 glass sidebar (`164x104` padded).
+pub fn build_sidebar_ambient_image(key: Layer0Key) -> Result<Arc<RenderImage>, SquoziError> {
+    rgba_to_render_image(
+        LAYER0_TEXTURE_WIDTH,
+        LAYER0_TEXTURE_HEIGHT,
+        render_sidebar_ambient_rgba(key),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

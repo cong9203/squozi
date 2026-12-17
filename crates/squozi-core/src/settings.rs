@@ -119,6 +119,28 @@ fn default_workers_value() -> usize {
     default_batch_workers()
 }
 
+/// Behavior when a resolved destination path already exists on disk (applies to `Subfolder`,
+/// `Suffix`, and `CustomFolder`; `Overwrite` mode uses its own explicit Recycle Bin flow).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ExistingFilePolicy {
+    /// Append ` (1)`, ` (2)`, etc. instead of overwriting.
+    #[default]
+    AutoRename,
+    /// Leave the existing destination file untouched and skip writing.
+    SkipExisting,
+}
+
+/// Persisted main window size, position, and maximize state in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedWindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
 /// Persistent application settings (`settings.json`) with full `#[serde(default)]`
 /// forward/backward compatibility.
 ///
@@ -127,6 +149,14 @@ fn default_workers_value() -> usize {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    // --- Live-Applied General ---
+    #[serde(default = "default_true")]
+    pub remember_window_bounds: bool,
+    #[serde(default)]
+    pub window_bounds: Option<SavedWindowBounds>,
+    #[serde(default)]
+    pub open_output_after_batch: bool,
+
     // --- Live-Applied Appearance ---
     pub theme_mode: ThemeMode,
     pub accent_color: AccentColor,
@@ -139,6 +169,8 @@ pub struct AppSettings {
     pub fallbacks: FormatFallbacks,
     #[serde(default = "default_true")]
     pub preserve_folder_structure: bool,
+    #[serde(default)]
+    pub existing_file_policy: ExistingFilePolicy,
 
     // --- Live-Applied Performance ---
     #[serde(default = "default_workers_value")]
@@ -164,6 +196,9 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            remember_window_bounds: true,
+            window_bounds: None,
+            open_output_after_batch: false,
             theme_mode: ThemeMode::System,
             accent_color: AccentColor::Teal,
             surface_style: SurfaceStyle::Frosted,
@@ -171,6 +206,7 @@ impl Default for AppSettings {
             canvas_tone: CanvasTone::DeepTinted,
             fallbacks: FormatFallbacks::default(),
             preserve_folder_structure: true,
+            existing_file_policy: ExistingFilePolicy::AutoRename,
             batch_workers: default_batch_workers(),
             auto_check_updates: true,
             default_queue_view: QueueViewMode::Card,
@@ -459,6 +495,10 @@ mod tests {
         let parsed: AppSettings =
             serde_json::from_str(legacy_json).expect("deserialize legacy settings json");
         assert!(parsed.auto_check_updates);
+        assert!(parsed.remember_window_bounds);
+        assert_eq!(parsed.window_bounds, None);
+        assert!(!parsed.open_output_after_batch);
+        assert_eq!(parsed.existing_file_policy, ExistingFilePolicy::AutoRename);
         assert_eq!(parsed.theme_mode, ThemeMode::Dark);
         assert_eq!(parsed.accent_color, AccentColor::Indigo);
     }

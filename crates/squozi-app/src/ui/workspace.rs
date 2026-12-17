@@ -24,9 +24,9 @@ use squozi_core::{
     AccentColor, AlphaBackground, AppSettings, BackdropEnvironment, BackdropStatus, CanvasTone,
     CompressionPreset, CompressionSettings, CtaKind, DEFAULT_QUEUE_WIDTH, InputFormat,
     OutputFormat, OutputMode, OutputModeKind, QueueItemStatus, QueueViewMode, ResolvedTheme,
-    SettingsPaths, SurfaceStyle, TargetFormat, ThemeMode, WorkspacePanelState, compute_cta_state,
-    format_bytes, format_savings_delta, load_settings, resolve_output_target,
-    resolve_settings_paths,
+    SavedWindowBounds, SettingsPaths, SurfaceStyle, TargetFormat, ThemeMode, WorkspacePanelState,
+    compute_cta_state, format_bytes, format_savings_delta, load_settings, resolve_output_target,
+    resolve_settings_paths, save_settings,
 };
 
 use crate::images::load_titlebar_logo;
@@ -66,7 +66,7 @@ use crate::workers::batch::{
 };
 use crate::workers::ingestion::{IngestionEvent, IngestionWorker, SUPPORTED_EXTENSIONS};
 use crate::workers::preview::{
-    PreviewEvent, PreviewRequest, PreviewWorker, is_preview_result_current,
+    PreviewCacheStats, PreviewEvent, PreviewRequest, PreviewWorker, is_preview_result_current,
 };
 use crate::workers::updater::{UpdateStatus, UpdaterEvent, UpdaterWorker, can_restart_for_update};
 
@@ -169,6 +169,8 @@ pub struct WorkspaceView {
     settings_paths: SettingsPaths,
     settings_window: Option<WindowHandle<SettingsView>>,
     pending_overwrite: Option<OverwriteSummary>,
+    bounds_save_task: Option<Task<()>>,
+    bounds_dirty: bool,
 
     // Batch processing & CTA lifecycle state
     batch_running: bool,
@@ -207,6 +209,7 @@ pub struct WorkspaceView {
     // Dedicated background workers
     ingestion_worker: IngestionWorker,
     preview_worker: PreviewWorker,
+    preview_cache_stats: PreviewCacheStats,
     updater_worker: UpdaterWorker,
     update_status: UpdateStatus,
     _worker_tasks: Vec<Task<()>>,
@@ -223,6 +226,9 @@ pub struct WorkspaceView {
 
 impl Drop for WorkspaceView {
     fn drop(&mut self) {
+        if self.bounds_dirty && self.app_settings.remember_window_bounds {
+            let _ = save_settings(&self.settings_paths, &self.app_settings);
+        }
         self.preview_cancel.store(true, Ordering::Relaxed);
         if let Some(cancel) = &self.batch_cancel {
             cancel.store(true, Ordering::Relaxed);
@@ -231,6 +237,41 @@ impl Drop for WorkspaceView {
         self.preview_worker.shutdown();
         self.updater_worker.shutdown();
     }
+}
+
+/// Safely merges observed window bounds into persisted [`SavedWindowBounds`]:
+/// - Ignores minimized/iconic coordinates (`<= -16000` or below minimum window size).
+/// - When maximized, preserves the last known non-maximized `(x, y, width, height)` and only
+///   updates `maximized = true`.
+fn merge_observed_window_bounds(
+    prev: Option<SavedWindowBounds>,
+    observed: WindowBounds,
+    is_maximized: bool,
+) -> Option<SavedWindowBounds> {
+    let rect = observed.get_bounds();
+    let x = f32::from(rect.origin.x).round() as i32;
+    let y = f32::from(rect.origin.y).round() as i32;
+    let w = f32::from(rect.size.width).max(0.0).round() as u32;
+    let h = f32::from(rect.size.height).max(0.0).round() as u32;
+
+    if x <= -16_000 || y <= -16_000 || w < crate::MAIN_MIN_WIDTH || h < crate::MAIN_MIN_HEIGHT {
+        return None;
+    }
+
+    if is_maximized || matches!(observed, WindowBounds::Maximized(_)) {
+        return prev.map(|p| SavedWindowBounds {
+            maximized: true,
+            ..p
+        });
+    }
+
+    Some(SavedWindowBounds {
+        x,
+        y,
+        width: w,
+        height: h,
+        maximized: false,
+    })
 }
 
 /// Blocks on a `crossbeam_channel::Receiver::recv()` (intended to run strictly on
@@ -361,8 +402,9 @@ impl WorkspaceView {
         window.focus(&focus_handles.root, cx);
 
         let subs = vec![
-            cx.observe_window_bounds(window, |this, _, cx| {
+            cx.observe_window_bounds(window, |this, window, cx| {
                 this.save_mode_dropdown_open = false;
+                this.record_window_bounds_if_enabled(window, cx);
                 cx.notify();
             }),
             cx.observe_window_appearance(window, |this, _, cx| {
@@ -415,6 +457,8 @@ impl WorkspaceView {
             settings_paths,
             settings_window: None,
             pending_overwrite: None,
+            bounds_save_task: None,
+            bounds_dirty: false,
             batch_running: false,
             batch_running_flag,
             has_completed_run: false,
@@ -445,6 +489,7 @@ impl WorkspaceView {
             active_drag: None,
             ingestion_worker,
             preview_worker,
+            preview_cache_stats: PreviewCacheStats::default(),
             updater_worker,
             update_status: UpdateStatus::Idle,
             _worker_tasks: worker_tasks,
@@ -455,6 +500,40 @@ impl WorkspaceView {
             focus_handles,
             _subscriptions: subs,
         }
+    }
+
+    fn record_window_bounds_if_enabled(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.app_settings.remember_window_bounds {
+            self.bounds_save_task = None;
+            self.bounds_dirty = false;
+            return;
+        }
+        let Some(next) = merge_observed_window_bounds(
+            self.app_settings.window_bounds,
+            window.window_bounds(),
+            window.is_maximized(),
+        ) else {
+            return;
+        };
+        if self.app_settings.window_bounds == Some(next) {
+            return;
+        }
+        self.app_settings.window_bounds = Some(next);
+        self.bounds_dirty = true;
+        let paths = self.settings_paths.clone();
+        let snapshot = self.app_settings.clone();
+        self.bounds_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let _ = cx
+                .background_executor()
+                .spawn(async move { save_settings(&paths, &snapshot) })
+                .await;
+            let _ = this.update(cx, |view, _| {
+                view.bounds_dirty = false;
+            });
+        }));
     }
 
     fn record_anim(&mut self, key: &'static str, from: usize, to: usize) {
@@ -624,6 +703,13 @@ impl WorkspaceView {
                         item.preview_format_changed = res.format_changed;
                     }
                     changed = true;
+                }
+                PreviewEvent::CacheStatsUpdated(stats) => {
+                    if self.preview_cache_stats != stats {
+                        self.preview_cache_stats = stats;
+                        self.sync_settings_window_update_state(cx);
+                        changed = true;
+                    }
                 }
                 PreviewEvent::Error {
                     request_id,
@@ -928,6 +1014,15 @@ impl WorkspaceView {
         {
             *preserve_structure = updated.preserve_folder_structure;
         }
+        // Preserve latest tracked window_bounds when SettingsWindow commits unrelated changes.
+        let mut updated = updated;
+        if updated.remember_window_bounds && updated.window_bounds.is_none() {
+            updated.window_bounds = self.app_settings.window_bounds;
+        }
+        if !updated.remember_window_bounds {
+            self.bounds_save_task = None;
+            self.bounds_dirty = false;
+        }
         self.app_settings = updated;
 
         if fallbacks_changed {
@@ -1004,9 +1099,10 @@ impl WorkspaceView {
         if let Some(handle) = self.settings_window {
             let status = self.update_status.clone();
             let batch_running = self.batch_running;
+            let cache_stats = self.preview_cache_stats;
             if handle
                 .update(cx, |settings_view, _, cx| {
-                    settings_view.sync_update_state(status, batch_running, cx);
+                    settings_view.sync_runtime_state(status, batch_running, cache_stats, cx);
                 })
                 .is_err()
             {
@@ -1045,6 +1141,7 @@ impl WorkspaceView {
         let paths = self.settings_paths.clone();
         let update_status = self.update_status.clone();
         let batch_running = self.batch_running;
+        let cache_stats = self.preview_cache_stats;
         let workspace_weak = cx.weak_entity();
         match cx.open_window(options, |window, cx| {
             cx.new(|cx| {
@@ -1053,6 +1150,7 @@ impl WorkspaceView {
                     paths,
                     update_status,
                     batch_running,
+                    cache_stats,
                     workspace_weak,
                     window,
                     cx,
@@ -1532,6 +1630,7 @@ impl WorkspaceView {
             worker_threads: self.app_settings.batch_workers,
             settings: self.settings,
             output_mode: self.output_mode.clone(),
+            existing_file_policy: self.app_settings.existing_file_policy,
             items: job_items,
             cancel,
         });
@@ -1610,6 +1709,7 @@ impl WorkspaceView {
                     total,
                     succeeded,
                     optimized,
+                    written_count,
                     cancelled,
                     failed,
                     total_original_bytes,
@@ -1622,8 +1722,16 @@ impl WorkspaceView {
                     self.batch_cancel = None;
                     self.batch_task = None;
                     self.has_completed_run = true;
-                    if let Some(dir) = last_output_dir {
+                    if let Some(dir) = last_output_dir.clone() {
                         self.last_batch_output_dir = Some(dir);
+                    }
+                    if self.app_settings.open_output_after_batch
+                        && cancelled == 0
+                        && written_count > 0
+                        && let Some(dir) = last_output_dir
+                    {
+                        let clean = strip_verbatim_prefix(&dir);
+                        let _ = std::process::Command::new("explorer").arg(&clean).spawn();
                     }
                     self.action_hint = format_batch_summary(
                         total,

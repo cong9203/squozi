@@ -12,8 +12,8 @@ use std::thread;
 use crossbeam_channel::{Receiver, unbounded};
 use rayon::prelude::*;
 use squozi_core::{
-    CompressionSettings, CoreError, CtaKind, DestinationRegistry, OutputMode, QueueItemStatus,
-    max_allowed_workers, process_batch_item_with_recycler,
+    CompressionSettings, CoreError, CtaKind, DestinationRegistry, ExistingFilePolicy, OutputMode,
+    QueueItemStatus, max_allowed_workers, process_batch_item_with_policy_and_recycler,
 };
 
 use crate::platform::windows::recycle_file_to_bin;
@@ -31,6 +31,7 @@ pub struct BatchRunConfig {
     pub worker_threads: usize,
     pub settings: CompressionSettings,
     pub output_mode: OutputMode,
+    pub existing_file_policy: ExistingFilePolicy,
     pub items: Vec<BatchJobItem>,
     pub cancel: Arc<AtomicBool>,
 }
@@ -59,6 +60,7 @@ pub enum BatchEvent {
         total: usize,
         succeeded: usize,
         optimized: usize,
+        written_count: usize,
         cancelled: usize,
         failed: usize,
         total_original_bytes: u64,
@@ -139,6 +141,7 @@ pub fn spawn_batch_run(config: BatchRunConfig) -> Receiver<BatchEvent> {
                         total,
                         succeeded: 0,
                         optimized: 0,
+                        written_count: 0,
                         cancelled: 0,
                         failed: total,
                         total_original_bytes: 0,
@@ -152,6 +155,7 @@ pub fn spawn_batch_run(config: BatchRunConfig) -> Receiver<BatchEvent> {
             let registry = DestinationRegistry::new();
             let succeeded = AtomicUsize::new(0);
             let optimized = AtomicUsize::new(0);
+            let written_count = AtomicUsize::new(0);
             let cancelled = AtomicUsize::new(0);
             let failed = AtomicUsize::new(0);
             let total_original_bytes = AtomicU64::new(0);
@@ -168,22 +172,24 @@ pub fn spawn_batch_run(config: BatchRunConfig) -> Receiver<BatchEvent> {
 
                     let _ = evt_tx.send(BatchEvent::ItemStarted { item_id: item.id });
 
-                    match process_batch_item_with_recycler(
+                    match process_batch_item_with_policy_and_recycler(
                         &item.path,
                         item.relative_subpath.as_deref(),
                         &config.settings,
                         &config.output_mode,
+                        config.existing_file_policy,
                         &registry,
                         Some(&config.cancel),
                         recycle_file_to_bin,
                     ) {
                         Ok(outcome) => {
-                            if let Some(ref out_path) = outcome.output_path
-                                && let Some(parent) = out_path.parent()
-                            {
-                                let mut guard =
-                                    last_output_dir.lock().unwrap_or_else(|p| p.into_inner());
-                                *guard = Some(parent.to_path_buf());
+                            if let Some(ref out_path) = outcome.output_path {
+                                written_count.fetch_add(1, Ordering::Relaxed);
+                                if let Some(parent) = out_path.parent() {
+                                    let mut guard =
+                                        last_output_dir.lock().unwrap_or_else(|p| p.into_inner());
+                                    *guard = Some(parent.to_path_buf());
+                                }
                             }
                             total_original_bytes
                                 .fetch_add(outcome.original_bytes, Ordering::Relaxed);
@@ -228,6 +234,7 @@ pub fn spawn_batch_run(config: BatchRunConfig) -> Receiver<BatchEvent> {
                 total,
                 succeeded: succeeded.load(Ordering::Relaxed),
                 optimized: optimized.load(Ordering::Relaxed),
+                written_count: written_count.load(Ordering::Relaxed),
                 cancelled: cancelled.load(Ordering::Relaxed),
                 failed: failed.load(Ordering::Relaxed),
                 total_original_bytes: total_original_bytes.load(Ordering::Relaxed),
