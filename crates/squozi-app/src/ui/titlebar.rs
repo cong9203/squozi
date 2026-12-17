@@ -59,6 +59,7 @@ pub struct Card1TopBarProps<'a> {
 
 pub struct Card2TopBarProps<'a> {
     pub theme: &'a Theme,
+    pub update_available: bool,
     pub settings_focus: &'a FocusHandle,
     pub on_settings: UiCallback,
 }
@@ -635,8 +636,8 @@ pub fn render_card2_top_bar(props: Card2TopBarProps<'_>, window: &Window) -> Div
                         .pt(px(6.))
                         .pl(px(6.))
                         .flex_none()
-                        .child(
-                            button(
+                        .child({
+                            let mut settings_btn = button(
                                 t,
                                 "tb-settings",
                                 ButtonKind::Glass,
@@ -644,12 +645,25 @@ pub fn render_card2_top_bar(props: Card2TopBarProps<'_>, window: &Window) -> Div
                                 None,
                                 Some(props.settings_focus),
                             )
+                            .relative()
                             .size(px(28.))
                             .px(px(0.))
                             .rounded(px(RADIUS_CARD - 6.0))
                             .rounded_smoothing(CARD_SMOOTHING)
-                            .on_click(move |_, window, cx| on_settings(&(), window, cx)),
-                        ),
+                            .on_click(move |_, window, cx| on_settings(&(), window, cx));
+                            if props.update_available {
+                                settings_btn = settings_btn.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(3.))
+                                        .right(px(3.))
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(t.accent_core),
+                                );
+                            }
+                            settings_btn
+                        }),
                 )
                 .child(
                     div()

@@ -63,6 +63,7 @@ use crate::workers::ingestion::{IngestionEvent, IngestionWorker, SUPPORTED_EXTEN
 use crate::workers::preview::{
     PreviewEvent, PreviewRequest, PreviewWorker, is_preview_result_current,
 };
+use crate::workers::updater::{UpdateStatus, UpdaterEvent, UpdaterWorker, can_restart_for_update};
 
 pub const WORKSPACE_KEY_CONTEXT: &str = "SquoziWorkspace";
 
@@ -163,6 +164,7 @@ pub struct WorkspaceView {
 
     // Batch processing & CTA lifecycle state
     batch_running: bool,
+    batch_running_flag: Arc<AtomicBool>,
     has_completed_run: bool,
     settings_dirty_after_run: bool,
     batch_completed: usize,
@@ -197,6 +199,8 @@ pub struct WorkspaceView {
     // Dedicated background workers
     ingestion_worker: IngestionWorker,
     preview_worker: PreviewWorker,
+    updater_worker: UpdaterWorker,
+    update_status: UpdateStatus,
     _worker_tasks: Vec<Task<()>>,
 
     app_logo: Option<Arc<RenderImage>>,
@@ -217,6 +221,7 @@ impl Drop for WorkspaceView {
         }
         self.ingestion_worker.shutdown();
         self.preview_worker.shutdown();
+        self.updater_worker.shutdown();
     }
 }
 
@@ -255,8 +260,10 @@ impl WorkspaceView {
             );
         }
 
+        let batch_running_flag = Arc::new(AtomicBool::new(false));
         let (ingestion_worker, ingestion_rx) = IngestionWorker::spawn();
         let (preview_worker, preview_rx) = PreviewWorker::spawn();
+        let (updater_worker, updater_rx) = UpdaterWorker::spawn(batch_running_flag.clone());
 
         // Bridge IngestionWorker crossbeam events to UI thread via background_executor (never block UI).
         let ingestion_task = cx.spawn(async move |this, cx| {
@@ -301,6 +308,45 @@ impl WorkspaceView {
                 }
             }
         });
+
+        // Bridge UpdaterWorker crossbeam events to UI thread via background_executor (never block UI).
+        let updater_task = cx.spawn(async move |this, cx| {
+            loop {
+                let rx = updater_rx.clone();
+                let batch = cx
+                    .background_executor()
+                    .spawn(async move { recv_event_batch(&rx) })
+                    .await;
+                let Some(events) = batch else {
+                    break;
+                };
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        view.apply_updater_events(events, cx);
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+
+        let mut worker_tasks = vec![ingestion_task, preview_task, updater_task];
+
+        // Silent background update check ~3s after startup when enabled (skipped in smoke mode).
+        if app_settings.auto_check_updates && std::env::var_os("SQUOZI_SMOKE_EXIT_MS").is_none() {
+            let startup_check_task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.app_settings.auto_check_updates
+                        && matches!(view.update_status, UpdateStatus::Idle)
+                    {
+                        view.check_for_updates(cx);
+                    }
+                });
+            });
+            worker_tasks.push(startup_check_task);
+        }
 
         let focus_handles = FocusHandles::new(cx);
         window.focus(&focus_handles.root, cx);
@@ -355,6 +401,7 @@ impl WorkspaceView {
             settings_window: None,
             pending_overwrite: None,
             batch_running: false,
+            batch_running_flag,
             has_completed_run: false,
             settings_dirty_after_run: false,
             batch_completed: 0,
@@ -383,7 +430,9 @@ impl WorkspaceView {
             active_drag: None,
             ingestion_worker,
             preview_worker,
-            _worker_tasks: vec![ingestion_task, preview_task],
+            updater_worker,
+            update_status: UpdateStatus::Idle,
+            _worker_tasks: worker_tasks,
             app_logo,
             layer0_cache: None,
             drop_hovering: false,
@@ -873,6 +922,73 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Triggers a non-blocking Velopack update check on the background updater thread.
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_status,
+            UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+        ) {
+            return;
+        }
+        self.update_status = UpdateStatus::Checking;
+        self.updater_worker.check_for_updates();
+        self.sync_settings_window_update_state(cx);
+        cx.notify();
+    }
+
+    /// Starts downloading the available Velopack update package in the background.
+    pub fn download_update(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.update_status, UpdateStatus::UpdateAvailable { .. }) {
+            return;
+        }
+        self.updater_worker.download_update();
+        self.sync_settings_window_update_state(cx);
+        cx.notify();
+    }
+
+    /// Applies the downloaded update and restarts Squozi, strictly blocked while a batch is active.
+    pub fn restart_and_apply_update(&mut self, cx: &mut Context<Self>) {
+        if !can_restart_for_update(&self.update_status, self.batch_running) {
+            self.sync_settings_window_update_state(cx);
+            cx.notify();
+            return;
+        }
+        self.updater_worker.apply_and_restart();
+    }
+
+    fn apply_updater_events(&mut self, events: Vec<UpdaterEvent>, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for event in events {
+            match event {
+                UpdaterEvent::StatusChanged(status) => {
+                    if self.update_status != status {
+                        self.update_status = status;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            self.sync_settings_window_update_state(cx);
+            cx.notify();
+        }
+    }
+
+    fn sync_settings_window_update_state(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window {
+            let status = self.update_status.clone();
+            let batch_running = self.batch_running;
+            if handle
+                .update(cx, |settings_view, _, cx| {
+                    settings_view.sync_update_state(status, batch_running, cx);
+                })
+                .is_err()
+            {
+                self.settings_window = None;
+            }
+        }
+    }
+
     fn open_settings_window(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.settings_window {
             if handle.update(cx, |_, window, _| window.activate()).is_ok() {
@@ -900,9 +1016,21 @@ impl WorkspaceView {
 
         let settings = self.app_settings.clone();
         let paths = self.settings_paths.clone();
+        let update_status = self.update_status.clone();
+        let batch_running = self.batch_running;
         let workspace_weak = cx.weak_entity();
         match cx.open_window(options, |window, cx| {
-            cx.new(|cx| SettingsView::new(settings, paths, workspace_weak, window, cx))
+            cx.new(|cx| {
+                SettingsView::new(
+                    settings,
+                    paths,
+                    update_status,
+                    batch_running,
+                    workspace_weak,
+                    window,
+                    cx,
+                )
+            })
         }) {
             Ok(handle) => {
                 self.settings_window = Some(handle);
@@ -1357,6 +1485,8 @@ impl WorkspaceView {
 
         let cancel = Arc::new(AtomicBool::new(false));
         self.batch_running = true;
+        self.batch_running_flag.store(true, Ordering::SeqCst);
+        self.sync_settings_window_update_state(cx);
         self.settings_dirty_after_run = false;
         self.active_text_field = None;
         self.batch_completed = 0;
@@ -1453,6 +1583,8 @@ impl WorkspaceView {
                     last_output_dir,
                 } => {
                     self.batch_running = false;
+                    self.batch_running_flag.store(false, Ordering::SeqCst);
+                    self.sync_settings_window_update_state(cx);
                     self.batch_cancel = None;
                     self.batch_task = None;
                     self.has_completed_run = true;
@@ -1908,6 +2040,7 @@ impl Render for WorkspaceView {
                 batch_running: self.batch_running,
                 batch_completed: self.batch_completed,
                 batch_total: self.batch_total,
+                update_available: self.update_status.has_pending_update(),
                 action_hint: &self.action_hint,
                 active_text_field: self.active_text_field,
                 jpeg_hex_draft: &self.jpeg_hex_draft,

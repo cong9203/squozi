@@ -1,5 +1,6 @@
-# Build artifacts
+# Build & release packaging artifacts
 /target/
+/dist/
 **/*.rs.bk
 
 # Portable / local runtime settings & temp files

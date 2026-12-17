@@ -144,6 +144,10 @@ pub struct AppSettings {
     #[serde(default = "default_workers_value")]
     pub batch_workers: usize,
 
+    // --- Live-Applied Updates ---
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+
     // --- Option 1 New-Session Defaults (NEVER overwrite active Card 2 session edits) ---
     pub default_queue_view: QueueViewMode,
     pub default_output_format: OutputFormat,
@@ -168,6 +172,7 @@ impl Default for AppSettings {
             fallbacks: FormatFallbacks::default(),
             preserve_folder_structure: true,
             batch_workers: default_batch_workers(),
+            auto_check_updates: true,
             default_queue_view: QueueViewMode::Card,
             default_output_format: OutputFormat::KeepOriginal,
             default_preset: CompressionPreset::Balanced,
@@ -435,7 +440,26 @@ mod tests {
         assert_eq!(partial.settings.theme_mode, ThemeMode::Light);
         assert_eq!(partial.settings.accent_color, AccentColor::Teal);
         assert!(partial.settings.ambient_tint);
+        assert!(partial.settings.auto_check_updates);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_settings_json_without_auto_check_updates_defaults_to_true() {
+        let legacy_json = r#"{
+            "theme_mode": "Dark",
+            "accent_color": "Indigo",
+            "surface_style": "Frosted",
+            "ambient_tint": true,
+            "canvas_tone": "DeepTinted",
+            "preserve_folder_structure": true,
+            "batch_workers": 2
+        }"#;
+        let parsed: AppSettings =
+            serde_json::from_str(legacy_json).expect("deserialize legacy settings json");
+        assert!(parsed.auto_check_updates);
+        assert_eq!(parsed.theme_mode, ThemeMode::Dark);
+        assert_eq!(parsed.accent_color, AccentColor::Indigo);
     }
 }

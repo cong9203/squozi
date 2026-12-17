@@ -56,6 +56,7 @@ pub struct CompressionControlsProps<'a> {
     pub batch_running: bool,
     pub batch_completed: usize,
     pub batch_total: usize,
+    pub update_available: bool,
     pub action_hint: &'a str,
     pub active_text_field: Option<ActiveTextField>,
     pub jpeg_hex_draft: &'a str,
@@ -97,6 +98,7 @@ pub fn render_compression_controls(
     let top_bar = render_card2_top_bar(
         Card2TopBarProps {
             theme: t,
+            update_available: props.update_available,
             settings_focus: props.settings_focus,
             on_settings: props.on_settings,
         },

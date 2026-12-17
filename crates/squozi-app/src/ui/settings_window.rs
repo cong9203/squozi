@@ -25,8 +25,8 @@ use crate::platform::windows::{
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::primitives::{
-    ButtonKind, FOCUS_RING_PX, accent_swatch, badge, button, hairline, inline_text_field,
-    segment_option, segmented_track, toggle_switch,
+    ButtonKind, FOCUS_RING_PX, accent_swatch, badge, button, disabled_button, hairline,
+    inline_text_field, segment_option, segmented_track, toggle_switch,
 };
 use crate::ui::theme::{
     FONT_NUM, FONT_UI, LINE_HEIGHT_BODY, LINE_HEIGHT_CONTROL, LINE_HEIGHT_DISPLAY,
@@ -35,6 +35,7 @@ use crate::ui::theme::{
 };
 use crate::ui::workspace::WorkspaceView;
 use crate::workers::batch::strip_verbatim_prefix;
+use crate::workers::updater::{UpdateStatus, can_restart_for_update};
 
 pub const SETTINGS_DEFAULT_WIDTH: f32 = 780.0;
 pub const SETTINGS_DEFAULT_HEIGHT: f32 = 540.0;
@@ -78,6 +79,8 @@ pub struct SettingsView {
     settings_paths: SettingsPaths,
     active_tab: SettingsTab,
     active_text_field: Option<SettingsTextField>,
+    update_status: UpdateStatus,
+    batch_running: bool,
     workspace: WeakEntity<WorkspaceView>,
     app_logo: Option<Arc<RenderImage>>,
     status_note: Option<String>,
@@ -89,6 +92,8 @@ impl SettingsView {
     pub fn new(
         settings: AppSettings,
         settings_paths: SettingsPaths,
+        update_status: UpdateStatus,
+        batch_running: bool,
         workspace: WeakEntity<WorkspaceView>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -113,12 +118,50 @@ impl SettingsView {
             settings_paths,
             active_tab: SettingsTab::General,
             active_text_field: None,
+            update_status,
+            batch_running,
             workspace,
             app_logo: load_titlebar_logo(),
             status_note: None,
             focus_root,
             _subscriptions: subs,
         }
+    }
+
+    /// Live-syncs Velopack update status and batch-running state from `WorkspaceView`.
+    pub fn sync_update_state(
+        &mut self,
+        status: UpdateStatus,
+        batch_running: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_status = status;
+        self.batch_running = batch_running;
+        cx.notify();
+    }
+
+    fn trigger_check_for_updates(&mut self, cx: &mut Context<Self>) {
+        self.status_note = None;
+        let _ = self.workspace.update(cx, |ws, cx| ws.check_for_updates(cx));
+        cx.notify();
+    }
+
+    fn trigger_download_update(&mut self, cx: &mut Context<Self>) {
+        self.status_note = None;
+        let _ = self.workspace.update(cx, |ws, cx| ws.download_update(cx));
+        cx.notify();
+    }
+
+    fn trigger_restart_and_update(&mut self, cx: &mut Context<Self>) {
+        if !can_restart_for_update(&self.update_status, self.batch_running) {
+            self.status_note =
+                Some("Wait for batch compression to finish before restarting".to_string());
+            cx.notify();
+            return;
+        }
+        let _ = self
+            .workspace
+            .update(cx, |ws, cx| ws.restart_and_apply_update(cx));
     }
 
     fn commit_settings(&mut self, cx: &mut Context<Self>) {
@@ -1460,22 +1503,266 @@ impl SettingsView {
                     )),
             )
             .child(
-                div().child(
+                div()
+                    .p(px(12.))
+                    .rounded(px(RADIUS_ITEM))
+                    .bg(t.surface_subtle)
+                    .border_1()
+                    .border_color(t.border_hairline)
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(field_label(t, "Automatically check for updates"))
+                                    .child(
+                                        div()
+                                            .text_size(px(TEXT_CONTROL))
+                                            .text_color(t.text_muted)
+                                            .child("Check GitHub Releases silently in the background on startup"),
+                                    ),
+                            )
+                            .child(
+                                toggle_switch(
+                                    t,
+                                    "about-auto-check-updates",
+                                    self.settings.auto_check_updates,
+                                    None,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings.auto_check_updates =
+                                        !this.settings.auto_check_updates;
+                                    this.commit_settings(cx);
+                                })),
+                            ),
+                    )
+                    .child(hairline(t))
+                    .child(self.render_update_action_area(t, cx)),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_update_action_area(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        match &self.update_status {
+            UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Error(_) => {
+                let (caption, caption_color) = match &self.update_status {
+                    UpdateStatus::UpToDate => (
+                        Some("You're running the latest version of Squozi.".to_string()),
+                        t.text_secondary,
+                    ),
+                    UpdateStatus::Error(err) => (Some(err.clone()), t.status_error),
+                    _ => (
+                        Some("Check for newer Squozi releases anytime.".to_string()),
+                        t.text_muted,
+                    ),
+                };
+
+                let mut col = div().flex().flex_col().gap(px(8.)).child(
+                    div().flex().flex_row().items_center().gap(px(10.)).child(
+                        button(
+                            t,
+                            "about-check-updates",
+                            ButtonKind::Secondary,
+                            Some(Icon::Sparkle),
+                            Some("Check for Updates".into()),
+                            None,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.trigger_check_for_updates(cx);
+                        })),
+                    ),
+                );
+                if let Some(msg) = caption {
+                    col = col.child(
+                        div()
+                            .text_size(px(TEXT_CONTROL))
+                            .line_height(px(LINE_HEIGHT_CONTROL))
+                            .text_color(caption_color)
+                            .child(msg),
+                    );
+                }
+                col.into_any_element()
+            }
+            UpdateStatus::Checking => div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(disabled_button(
+                    t,
+                    "about-checking-updates",
+                    Some(Icon::Sparkle),
+                    Some("Checking...".into()),
+                    false,
+                ))
+                .child(
+                    div()
+                        .text_size(px(TEXT_CONTROL))
+                        .text_color(t.text_muted)
+                        .child("Checking GitHub Releases for a newer version..."),
+                )
+                .into_any_element(),
+            UpdateStatus::UpdateAvailable {
+                version,
+                release_notes,
+            } => {
+                let mut col = div().flex().flex_col().gap(px(8.)).child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_family(FONT_NUM)
+                                .font_features(tabular_nums())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(TEXT_BODY))
+                                .text_color(t.text_primary)
+                                .child(format!("Version {version} available")),
+                        )
+                        .child(
+                            button(
+                                t,
+                                "about-download-update",
+                                ButtonKind::Primary,
+                                Some(Icon::Sparkle),
+                                Some("Download Update".into()),
+                                None,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.trigger_download_update(cx);
+                            })),
+                        ),
+                );
+                if let Some(notes) = release_notes {
+                    let preview: String = notes.chars().take(180).collect();
+                    col = col.child(
+                        div()
+                            .text_size(px(TEXT_CONTROL))
+                            .line_height(px(LINE_HEIGHT_CONTROL))
+                            .text_color(t.text_secondary)
+                            .child(preview),
+                    );
+                }
+                col.into_any_element()
+            }
+            UpdateStatus::Downloading { version, progress } => {
+                let pct = (*progress).min(100);
+                let fill_ratio = f32::from(pct) / 100.0;
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .font_family(FONT_NUM)
+                            .font_features(tabular_nums())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(TEXT_CONTROL))
+                            .text_color(t.text_primary)
+                            .child(format!("Downloading {version} · {pct}%")),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(4.))
+                            .rounded_full()
+                            .bg(t.surface_control)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(fill_ratio))
+                                    .rounded_full()
+                                    .bg(t.accent_core),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            UpdateStatus::ReadyToRestart { version } => {
+                let can_restart = can_restart_for_update(&self.update_status, self.batch_running);
+                let action_btn = if can_restart {
                     button(
                         t,
-                        "about-check-updates",
-                        ButtonKind::Secondary,
+                        "about-restart-update",
+                        ButtonKind::Primary,
                         Some(Icon::Sparkle),
-                        Some("Check for Updates".into()),
+                        Some("Restart & Update".into()),
                         None,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.status_note = Some("Auto-update arrives in Brief #06".to_string());
-                        cx.notify();
-                    })),
-                ),
-            )
-            .into_any_element()
+                        this.trigger_restart_and_update(cx);
+                    }))
+                    .into_any_element()
+                } else {
+                    disabled_button(
+                        t,
+                        "about-restart-update-blocked",
+                        Some(Icon::Sparkle),
+                        Some("Restart & Update".into()),
+                        true,
+                    )
+                    .into_any_element()
+                };
+
+                let mut col = div().flex().flex_col().gap(px(8.)).child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_family(FONT_NUM)
+                                .font_features(tabular_nums())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(TEXT_BODY))
+                                .text_color(t.text_primary)
+                                .child(format!("Version {version} ready to install")),
+                        )
+                        .child(action_btn),
+                );
+                if !can_restart {
+                    col = col.child(
+                        div()
+                            .text_size(px(TEXT_CONTROL))
+                            .line_height(px(LINE_HEIGHT_CONTROL))
+                            .text_color(t.status_warning)
+                            .child("Wait for batch compression to finish before restarting"),
+                    );
+                }
+                col.into_any_element()
+            }
+            UpdateStatus::NotInstalled => div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(disabled_button(
+                    t,
+                    "about-check-updates-disabled",
+                    Some(Icon::Sparkle),
+                    Some("Check for Updates".into()),
+                    false,
+                ))
+                .child(
+                    div()
+                        .text_size(px(TEXT_CONTROL))
+                        .line_height(px(LINE_HEIGHT_CONTROL))
+                        .text_color(t.text_muted)
+                        .child("Running standalone build — auto-update requires Velopack install"),
+                )
+                .into_any_element(),
+        }
     }
 }
 
