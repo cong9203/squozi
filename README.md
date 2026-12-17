@@ -4,12 +4,10 @@
   <p><strong>Offline-first, fast, and polished desktop image compressor for Windows 10/11.</strong></p>
 
   <p>
-    <a href="https://github.com/cong9203/squozi/releases/latest">
-      <img src="https://img.shields.io/github/v/release/cong9203/squozi?style=flat-square&color=0D9488" alt="Latest Release" />
-    </a>
-    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20(x64)-0078D6?style=flat-square&logo=windows" alt="Platform Windows" />
-    <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-DEA584?style=flat-square&logo=rust" alt="Rust + GPUI" />
-    <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue?style=flat-square" alt="License" />
+    <a href="https://github.com/cong9203/squozi/releases/latest"><img src="https://img.shields.io/github/v/release/cong9203/squozi?style=plastic&color=0D9488" alt="Latest Release" /></a>
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20(x64)-0078D6?style=plastic&logo=windows" alt="Platform Windows" />
+    <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-DEA584?style=plastic&logo=rust" alt="Rust + GPUI" />
+    <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue?style=plastic" alt="License" />
   </p>
 
   <p>
@@ -56,8 +54,16 @@ Most image compressors are either slow web tools with upload limits, clunky lega
 <table>
   <tr>
     <td width="50%">
+      <img src="docs/screenshots/hero-light.png" alt="Squozi App — Light Mode" />
+      <p align="center"><sub>Squozi App — Dark Mode</sub></p>
+    </td>
+    <td width="50%">
       <img src="docs/screenshots/settings-light.png" alt="Squozi Settings — Light Mode" />
       <p align="center"><sub>Settings (Light) — Live-applied themes, 7 accent colors & glass presets</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/hero-dark.png" alt="Squozi App — Dark Mode" />
+      <p align="center"><sub>Squozi App — Dark Mode</sub></p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/settings-dark.png" alt="Squozi Settings — Dark Mode" />
