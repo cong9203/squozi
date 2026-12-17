@@ -4,9 +4,12 @@
 //! `cx.listener(..)`. Keyboard focus is a crisp `1.5px` `accent-core` border (`focus_visible`),
 //! never a blurred glow, and every control reserves that `1.5px` border to avoid layout shift.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    BoxShadow, Div, ElementId, FocusHandle, FontWeight, Rgba, SharedString, Stateful, div,
-    prelude::*, px,
+    Bounds, BoxShadow, Div, ElementId, FocusHandle, FontWeight, MouseButton, Pixels, Rgba,
+    SharedString, Stateful, canvas, div, prelude::*, px,
 };
 
 use crate::ui::icons::{Icon, icon};
@@ -246,6 +249,7 @@ pub fn toggle_switch(
 }
 
 /// Circular accent swatch (`22px` dot inside a `1.5px` selection ring).
+#[allow(dead_code)]
 #[must_use]
 pub fn accent_swatch(
     t: &Theme,
@@ -318,4 +322,226 @@ pub fn badge(
         el = el.border_1().border_color(t.border_hairline);
     }
     el
+}
+
+/// Disabled-state button matching `button` geometry with zero hover/active interaction.
+#[must_use]
+pub fn disabled_button(
+    t: &Theme,
+    id: impl Into<ElementId>,
+    glyph: Option<Icon>,
+    label: Option<SharedString>,
+    primary_size: bool,
+) -> Stateful<Div> {
+    let fg = t.text_muted;
+    let mut el = div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .h(px(if primary_size { 38.0 } else { 28.0 }))
+        .px(px(8.))
+        .flex_none()
+        .rounded(px(RADIUS_CONTROL))
+        .border(px(FOCUS_RING_PX))
+        .border_color(t.border_hairline)
+        .bg(t.surface_subtle)
+        .text_color(fg)
+        .font_family(FONT_UI)
+        .text_size(px(if primary_size {
+            TEXT_BODY
+        } else {
+            TEXT_CONTROL
+        }))
+        .font_weight(if primary_size {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .whitespace_nowrap()
+        .cursor_default();
+    if let Some(g) = glyph {
+        el = el.child(icon(g, 16.0, fg));
+    }
+    if let Some(l) = label {
+        el = el.child(l);
+    }
+    el
+}
+
+/// Pure `gpui-ce` interactive `1..=100` slider with `tnum` readout and bounds capture for drag.
+#[must_use]
+pub fn quality_slider(
+    t: &Theme,
+    id: impl Into<ElementId>,
+    label: &'static str,
+    value: u8,
+    bounds_cell: Rc<Cell<Bounds<Pixels>>>,
+    on_pointer_down: impl Fn(f32, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    let clamped = value.clamp(1, 100);
+    let pct = f32::from(clamped - 1) / 99.0;
+    let bounds_capture = bounds_cell.clone();
+
+    let track = div()
+        .id(id)
+        .relative()
+        .w_full()
+        .h(px(22.))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            let b = bounds_cell.get();
+            let w = f32::from(b.size.width);
+            if w > 1.0 {
+                let ratio =
+                    ((f32::from(event.position.x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
+                on_pointer_down(ratio, window, cx);
+            }
+            cx.stop_propagation();
+        })
+        .child(
+            canvas(
+                move |bounds, _, _| bounds_capture.set(bounds),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
+        // Background track
+        .child(
+            div()
+                .w_full()
+                .h(px(4.))
+                .rounded_full()
+                .bg(t.border_control)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(pct))
+                        .rounded_full()
+                        .bg(t.accent_core),
+                ),
+        )
+        // Circular thumb
+        .child(
+            div()
+                .absolute()
+                .left(gpui::relative(pct))
+                .ml(px(-7.))
+                .top(px(4.))
+                .size(px(14.))
+                .rounded_full()
+                .bg(t.surface_opaque)
+                .border_2()
+                .border_color(t.accent_core)
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(1.), Rgba::new(0.0, 0.0, 0.0, 0.20))
+                        .blur_radius(px(4.)),
+                ]),
+        );
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .w_full()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .child(
+                    div()
+                        .font_family(FONT_UI)
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(TEXT_CONTROL))
+                        .text_color(t.text_secondary)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_NUM)
+                        .font_features(tabular_nums())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(TEXT_CONTROL))
+                        .text_color(t.text_primary)
+                        .child(format!("{clamped}")),
+                ),
+        )
+        .child(track)
+}
+
+/// Compact single-line editable text field (`28px` height, `1.5px` `accent_core` active border).
+#[must_use]
+pub fn inline_text_field(
+    t: &Theme,
+    id: impl Into<ElementId>,
+    value: &str,
+    placeholder: &'static str,
+    active: bool,
+    numeric_font: bool,
+) -> Stateful<Div> {
+    let empty = value.is_empty();
+    let display = if empty {
+        placeholder.to_string()
+    } else {
+        value.to_string()
+    };
+
+    let mut text_el = div()
+        .flex_1()
+        .min_w_0()
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(TEXT_CONTROL))
+        .text_color(if empty { t.text_muted } else { t.text_primary })
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(display);
+
+    text_el = if numeric_font {
+        text_el.font_family(FONT_NUM).font_features(tabular_nums())
+    } else {
+        text_el.font_family(FONT_UI)
+    };
+
+    let mut box_el = div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .h(px(28.))
+        .px(px(8.))
+        .gap(px(2.))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(t.surface_control)
+        .border(px(FOCUS_RING_PX))
+        .border_color(if active {
+            t.accent_core
+        } else {
+            t.border_control
+        })
+        .cursor_text()
+        .child(text_el);
+
+    if active {
+        box_el = box_el.child(
+            div()
+                .flex_none()
+                .w(px(1.5))
+                .h(px(14.))
+                .rounded_full()
+                .bg(t.accent_core),
+        );
+    }
+
+    box_el
 }

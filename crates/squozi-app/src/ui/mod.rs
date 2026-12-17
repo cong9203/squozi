@@ -1,11 +1,11 @@
 //! Pure-Rust `gpui-ce = "=0.3.0"` UI shell for Squozi.
 
+pub mod compression_controls;
 pub mod glass_card;
 pub mod icons;
 pub mod layer0;
 pub mod preview_pane;
 pub mod primitives;
-pub mod prototype_controls;
 pub mod queue_pane;
 pub mod theme;
 pub mod titlebar;

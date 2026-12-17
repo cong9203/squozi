@@ -9,9 +9,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod images;
-mod mock_data;
 mod platform;
 mod ui;
+mod workers;
 
 use std::borrow::Cow;
 use std::time::Duration;

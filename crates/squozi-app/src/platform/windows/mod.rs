@@ -136,6 +136,7 @@ impl WindowsEnvironment {
 
     /// Formats a concise OS label (e.g. `"Windows 11 (Build 26100)"` or `"Windows 10 (Build 19045)"`).
     #[must_use]
+    #[allow(dead_code)]
     pub fn display_os_label(&self) -> String {
         let family = if self.is_win11 {
             "Windows 11"

@@ -24,7 +24,7 @@ use squozi_core::QueueViewMode;
 use crate::images::TITLEBAR_LOGO_LOGICAL_PX;
 use crate::ui::UiCallback;
 use crate::ui::icons::{Icon, icon};
-use crate::ui::primitives::{ButtonKind, FOCUS_RING_PX, button, hairline};
+use crate::ui::primitives::{ButtonKind, FOCUS_RING_PX, button, disabled_button, hairline};
 use crate::ui::theme::{
     CARD_SMOOTHING, FONT_NUM, FONT_UI, LINE_HEIGHT_BODY, LINE_HEIGHT_CONTROL, RADIUS_CARD,
     TEXT_BODY, TEXT_CONTROL, Theme, tabular_nums, transparent,
@@ -212,6 +212,26 @@ fn render_queue_actions(
                 )),
         );
 
+    let clear_btn = if queue_count == 0 {
+        disabled_button(t, "q-clear", Some(Icon::Trash), None, false)
+            .w(px(26.))
+            .h(px(26.))
+            .px(px(0.))
+    } else {
+        button(
+            t,
+            "q-clear",
+            ButtonKind::Ghost,
+            Some(Icon::Trash),
+            None,
+            Some(clear_focus),
+        )
+        .w(px(26.))
+        .h(px(26.))
+        .px(px(0.))
+        .on_click(move |_, window, cx| on_clear_or_restore(&(), window, cx))
+    };
+
     div()
         .flex()
         .flex_row()
@@ -219,24 +239,7 @@ fn render_queue_actions(
         .gap(px(4.))
         .flex_none()
         .child(view_switcher)
-        .child(
-            button(
-                t,
-                "q-clear-restore",
-                ButtonKind::Ghost,
-                Some(if queue_count == 0 {
-                    Icon::Restore
-                } else {
-                    Icon::Trash
-                }),
-                None,
-                Some(clear_focus),
-            )
-            .w(px(26.))
-            .h(px(26.))
-            .px(px(0.))
-            .on_click(move |_, window, cx| on_clear_or_restore(&(), window, cx)),
-        )
+        .child(clear_btn)
 }
 
 fn render_add_buttons(
@@ -333,7 +336,7 @@ pub fn render_card1_top_bar(props: Card1TopBarProps<'_>) -> Div {
                 }),
         );
 
-    let tier1 = div()
+    let mut tier1 = div()
         .flex()
         .flex_row()
         .items_center()
@@ -350,8 +353,10 @@ pub fn render_card1_top_bar(props: Card1TopBarProps<'_>) -> Div {
                 .min_w(px(12.))
                 .h_full()
                 .window_control_area(WindowControlArea::Drag),
-        )
-        .child(
+        );
+
+    if !props.active_filename.is_empty() {
+        tier1 = tier1.child(
             div()
                 .flex()
                 .flex_row()
@@ -386,6 +391,7 @@ pub fn render_card1_top_bar(props: Card1TopBarProps<'_>) -> Div {
                         .child(props.active_size_summary.to_string()),
                 ),
         );
+    }
 
     let on_toggle_sidebar = props.on_toggle_sidebar;
     let sidebar_active = props.queue_visible;

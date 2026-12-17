@@ -196,6 +196,26 @@ impl AlphaBackground {
             Self::Custom { r, g, b } => [r, g, b],
         }
     }
+
+    /// Parses `#RRGGBB` or `RRGGBB` hex strings into [`AlphaBackground::Custom`].
+    #[must_use]
+    pub fn parse_hex(input: &str) -> Option<Self> {
+        let trimmed = input.trim().strip_prefix('#').unwrap_or(input.trim());
+        if trimmed.len() != 6 {
+            return None;
+        }
+        let r = u8::from_str_radix(&trimmed[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&trimmed[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&trimmed[4..6], 16).ok()?;
+        Some(Self::Custom { r, g, b })
+    }
+
+    /// Formats the background color as uppercase `#RRGGBB`.
+    #[must_use]
+    pub fn to_hex_string(self) -> String {
+        let [r, g, b] = self.to_rgb();
+        format!("#{r:02X}{g:02X}{b:02X}")
+    }
 }
 
 /// Lossless PNG `oxipng` effort level.
@@ -316,7 +336,34 @@ pub struct CompressionSettings {
     pub webp: WebpSettings,
 }
 
+/// Option B dynamic visibility state for the codec-specific controls in Card 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CodecPanelVisibility {
+    /// `OutputFormat::KeepOriginal` + `Quality | Balanced | Smallest`: hide codec parameters.
+    Hidden,
+    /// `OutputFormat::KeepOriginal` + `Custom`: show `JPEG | PNG | WebP` sub-tabs.
+    Tabbed,
+    /// Explicit target format (`JPEG | PNG | WebP`): always show that format's controls directly.
+    Single(TargetFormat),
+}
+
 impl CompressionSettings {
+    /// Computes Option B codec panel visibility for Card 2.
+    #[must_use]
+    pub const fn codec_panel_visibility(&self) -> CodecPanelVisibility {
+        match self.output_format {
+            OutputFormat::KeepOriginal => match self.preset {
+                CompressionPreset::Custom => CodecPanelVisibility::Tabbed,
+                CompressionPreset::Quality
+                | CompressionPreset::Balanced
+                | CompressionPreset::Smallest => CodecPanelVisibility::Hidden,
+            },
+            OutputFormat::Jpeg => CodecPanelVisibility::Single(TargetFormat::Jpeg),
+            OutputFormat::Png => CodecPanelVisibility::Single(TargetFormat::Png),
+            OutputFormat::Webp => CodecPanelVisibility::Single(TargetFormat::Webp),
+        }
+    }
+
     /// Resolves the target output format for the given detected [`InputFormat`].
     #[must_use]
     pub const fn resolve_target_format(&self, input: InputFormat) -> TargetFormat {
@@ -339,6 +386,71 @@ impl CompressionSettings {
     #[must_use]
     pub fn resolve_webp(&self) -> ResolvedWebpParams {
         resolve_webp_params(self.preset, self.webp)
+    }
+
+    /// Snapshots the currently active preset's truth-table values into custom fields before
+    /// switching to [`CompressionPreset::Custom`] so untouched controls never snap back to
+    /// stale custom defaults.
+    fn begin_custom_edit(&mut self) {
+        if self.preset != CompressionPreset::Custom {
+            self.apply_preset(self.preset);
+            self.preset = CompressionPreset::Custom;
+        }
+    }
+
+    pub fn set_jpeg_quality(&mut self, quality: u8) {
+        self.begin_custom_edit();
+        self.jpeg.quality = quality.clamp(1, 100);
+    }
+
+    pub fn set_jpeg_progressive(&mut self, progressive: bool) {
+        self.begin_custom_edit();
+        self.jpeg.progressive = progressive;
+    }
+
+    pub fn set_jpeg_subsampling(&mut self, subsampling: ChromaSubsampling) {
+        self.begin_custom_edit();
+        self.jpeg.subsampling = subsampling;
+    }
+
+    pub fn set_jpeg_alpha_background(&mut self, bg: AlphaBackground) {
+        self.begin_custom_edit();
+        self.jpeg.alpha_background = bg;
+    }
+
+    pub fn set_png_lossy(&mut self, lossy: bool) {
+        self.begin_custom_edit();
+        self.png.lossy = lossy;
+    }
+
+    pub fn set_png_effort(&mut self, effort: PngEffort) {
+        self.begin_custom_edit();
+        self.png.effort = effort;
+    }
+
+    pub fn set_png_quality(&mut self, quality: u8) {
+        self.begin_custom_edit();
+        self.png.quality = quality.clamp(1, 100);
+    }
+
+    pub fn set_png_dithering(&mut self, dithering: bool) {
+        self.begin_custom_edit();
+        self.png.dithering = dithering;
+    }
+
+    pub fn set_webp_lossless(&mut self, lossless: bool) {
+        self.begin_custom_edit();
+        self.webp.lossless = lossless;
+    }
+
+    pub fn set_webp_quality(&mut self, quality: u8) {
+        self.begin_custom_edit();
+        self.webp.quality = quality.clamp(1, 100);
+    }
+
+    pub fn set_webp_effort(&mut self, effort: WebpEffort) {
+        self.begin_custom_edit();
+        self.webp.effort = effort;
     }
 
     /// Applies a quick preset and syncs custom codec fields to match (for UI preset clicks).
@@ -370,6 +482,7 @@ impl CompressionSettings {
                 self.jpeg.progressive = true;
                 self.jpeg.subsampling = ChromaSubsampling::Yuv420;
                 self.png.lossy = true;
+                self.png.effort = PngEffort::Balanced;
                 self.png.quality = 75;
                 self.png.dithering = true;
                 self.webp.lossless = false;
@@ -546,5 +659,110 @@ pub fn resolve_webp_params(preset: CompressionPreset, custom: WebpSettings) -> R
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn option_b_codec_panel_visibility_rules() {
+        let mut settings = CompressionSettings::default();
+        assert_eq!(
+            settings.codec_panel_visibility(),
+            CodecPanelVisibility::Hidden
+        );
+
+        settings.preset = CompressionPreset::Custom;
+        assert_eq!(
+            settings.codec_panel_visibility(),
+            CodecPanelVisibility::Tabbed
+        );
+
+        settings.output_format = OutputFormat::Jpeg;
+        settings.preset = CompressionPreset::Balanced;
+        assert_eq!(
+            settings.codec_panel_visibility(),
+            CodecPanelVisibility::Single(TargetFormat::Jpeg)
+        );
+
+        settings.output_format = OutputFormat::Png;
+        assert_eq!(
+            settings.codec_panel_visibility(),
+            CodecPanelVisibility::Single(TargetFormat::Png)
+        );
+
+        settings.output_format = OutputFormat::Webp;
+        assert_eq!(
+            settings.codec_panel_visibility(),
+            CodecPanelVisibility::Single(TargetFormat::Webp)
+        );
+    }
+
+    #[test]
+    fn preset_to_custom_handoff_snapshots_truth_table_before_mutating() {
+        let mut settings = CompressionSettings {
+            output_format: OutputFormat::Jpeg,
+            preset: CompressionPreset::Quality,
+            // Deliberately stale custom values that differ from Quality preset (q=90, 4:4:4).
+            jpeg: JpegSettings {
+                quality: 50,
+                progressive: false,
+                subsampling: ChromaSubsampling::Yuv420,
+                alpha_background: AlphaBackground::Black,
+            },
+            ..CompressionSettings::default()
+        };
+
+        // User edits only JPEG quality to 85 while on Quality preset.
+        settings.set_jpeg_quality(85);
+        assert_eq!(settings.preset, CompressionPreset::Custom);
+        assert_eq!(settings.jpeg.quality, 85);
+        // Untouched fields MUST retain Quality preset's values (4:4:4, progressive=true), NOT stale custom defaults.
+        assert_eq!(settings.jpeg.subsampling, ChromaSubsampling::Yuv444);
+        assert!(settings.jpeg.progressive);
+        // User's alpha background choice is preserved.
+        assert_eq!(settings.jpeg.alpha_background, AlphaBackground::Black);
+
+        // Switching to Smallest syncs visible controls to Smallest truth table.
+        settings.apply_preset(CompressionPreset::Smallest);
+        assert_eq!(settings.preset, CompressionPreset::Smallest);
+        assert_eq!(settings.jpeg.quality, 68);
+        assert_eq!(settings.jpeg.subsampling, ChromaSubsampling::Yuv420);
+        assert!(settings.png.lossy);
+        assert_eq!(settings.png.quality, 75);
+        assert_eq!(settings.webp.quality, 65);
+        assert_eq!(settings.webp.effort, WebpEffort::Max);
+
+        // Editing WebP quality while on Smallest keeps Smallest's WebP effort (Max).
+        settings.set_webp_quality(70);
+        assert_eq!(settings.preset, CompressionPreset::Custom);
+        assert_eq!(settings.webp.quality, 70);
+        assert_eq!(settings.webp.effort, WebpEffort::Max);
+    }
+
+    #[test]
+    fn alpha_background_hex_roundtrip() {
+        let bg = AlphaBackground::parse_hex("#1a2B3c").expect("valid hex");
+        assert_eq!(
+            bg,
+            AlphaBackground::Custom {
+                r: 0x1A,
+                g: 0x2B,
+                b: 0x3C
+            }
+        );
+        assert_eq!(bg.to_hex_string(), "#1A2B3C");
+        assert_eq!(
+            AlphaBackground::parse_hex("FFFFFF"),
+            Some(AlphaBackground::Custom {
+                r: 255,
+                g: 255,
+                b: 255
+            })
+        );
+        assert_eq!(AlphaBackground::parse_hex("#12345"), None);
+        assert_eq!(AlphaBackground::parse_hex("#GGGGGG"), None);
     }
 }

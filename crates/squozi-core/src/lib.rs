@@ -6,6 +6,7 @@ pub mod backdrop;
 pub mod error;
 pub mod imaging;
 pub mod presets;
+pub mod state;
 pub mod theme;
 pub mod workspace;
 
@@ -18,10 +19,15 @@ pub use imaging::{
     detect_format, encode_image,
 };
 pub use presets::{
-    AlphaBackground, ChromaSubsampling, CompressionPreset, CompressionSettings, ExecutionMode,
-    FormatFallbacks, InputFormat, JpegSettings, MetadataMode, OutputFormat, PngEffort, PngSettings,
-    ResolvedJpegParams, ResolvedPngParams, ResolvedWebpParams, TargetFormat, WebpEffort,
-    WebpSettings, resolve_jpeg_params, resolve_png_params, resolve_webp_params,
+    AlphaBackground, ChromaSubsampling, CodecPanelVisibility, CompressionPreset,
+    CompressionSettings, ExecutionMode, FormatFallbacks, InputFormat, JpegSettings, MetadataMode,
+    OutputFormat, PngEffort, PngSettings, ResolvedJpegParams, ResolvedPngParams,
+    ResolvedWebpParams, TargetFormat, WebpEffort, WebpSettings, resolve_jpeg_params,
+    resolve_png_params, resolve_webp_params,
+};
+pub use state::{
+    CtaKind, CtaState, DEFAULT_FILENAME_SUFFIX, DEFAULT_SUBFOLDER_NAME, OutputMode, OutputModeKind,
+    QueueItemStatus, compute_cta_state, format_bytes, format_savings_delta,
 };
 pub use theme::{
     AccentColor, AccentPalette, CanvasTone, ResolvedTheme, RgbaColor, SurfacePalette, ThemeMode,

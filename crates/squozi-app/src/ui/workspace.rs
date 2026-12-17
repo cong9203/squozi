@@ -1,27 +1,39 @@
-//! Root `WorkspaceView` entity orchestrating Layer 0, full-height Card 1 & Card 2 with
-//! integrated `44px` top bars (`1A`/`2B`/`3A`/`4A`), interactive drags (splitter, preview
-//! split/pan), `Ctrl+1`/`Ctrl+2` panel collapse guards, and `ExternalPaths` OS Drag & Drop.
+//! Root `WorkspaceView` entity orchestrating Layer 0, full-height Card 1 & Card 2,
+//! dedicated Ingestion/Thumbnail and Live Preview worker lanes (non-blocking `crossbeam-channel`
+//! bridged via `cx.background_executor()`), Production Compression Controls, Empty State,
+//! interactive drags (splitter, preview split/pan, quality slider), `ArrowUp`/`ArrowDown`
+//! navigation, `Ctrl+1`/`Ctrl+2` panel collapse guards, and `ExternalPaths` OS Drag & Drop.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use crossbeam_channel::Receiver;
 use gpui::{
     Bounds, Context, Corners, DragMoveEvent, ExternalPaths, FocusHandle, FontWeight, KeyDownEvent,
     KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    RenderImage, ScrollWheelEvent, Subscription, UniformListScrollHandle, Window,
-    WindowControlArea, canvas, div, point, prelude::*, px, size,
+    RenderImage, ScrollStrategy, ScrollWheelEvent, Subscription, Task, UniformListScrollHandle,
+    Window, WindowControlArea, canvas, div, point, prelude::*, px, size,
 };
 use squozi_core::{
-    AccentColor, BackdropEnvironment, BackdropStatus, CanvasTone, DEFAULT_QUEUE_WIDTH,
-    QueueViewMode, ResolvedTheme, SurfaceStyle, ThemeMode, WorkspacePanelState,
+    AccentColor, AlphaBackground, BackdropEnvironment, BackdropStatus, CanvasTone,
+    CompressionPreset, CompressionSettings, DEFAULT_FILENAME_SUFFIX, DEFAULT_QUEUE_WIDTH,
+    DEFAULT_SUBFOLDER_NAME, OutputMode, OutputModeKind, QueueItemStatus, QueueViewMode,
+    ResolvedTheme, SurfaceStyle, TargetFormat, ThemeMode, WorkspacePanelState, compute_cta_state,
+    format_bytes, format_savings_delta,
 };
 
 use crate::images::load_titlebar_logo;
-use crate::mock_data::{MockQueueRow, build_mock_queue_rows, generate_mock_preview_image};
 use crate::platform::windows::{
     WindowsEnvironment, configure_frameless_window_border, sync_window_theme_frame,
+};
+use crate::ui::compression_controls::{
+    ActiveTextField, CARD2_WIDTH, CompressionControlsProps, SliderTarget,
+    render_compression_controls,
 };
 use crate::ui::glass_card::glass_card;
 use crate::ui::icons::{Icon, icon};
@@ -29,18 +41,24 @@ use crate::ui::layer0::{Layer0Key, build_layer0_image, layer0_image_bounds};
 use crate::ui::preview_pane::{
     PreviewPaneProps, PreviewViewMode, preview_scale_metrics, render_preview_pane,
 };
-use crate::ui::prototype_controls::{
-    CARD2_WIDTH, PrototypeControlsProps, render_prototype_controls,
+use crate::ui::primitives::{ButtonKind, button};
+use crate::ui::queue_pane::{QueueItem, QueuePaneProps, render_queue_pane};
+use crate::ui::theme::{
+    CARD_SMOOTHING, FONT_UI, RADIUS_CARD, TEXT_CONTROL, TEXT_SECTION, Theme, transparent,
 };
-use crate::ui::queue_pane::{QueuePaneProps, render_queue_pane};
-use crate::ui::theme::{CARD_SMOOTHING, FONT_UI, RADIUS_CARD, TEXT_SECTION, Theme, transparent};
 use crate::ui::titlebar::{CARD2_TOP_BAR_HEIGHT, Card1TopBarProps, render_card1_top_bar};
 use crate::ui::{FocusNext, FocusPrevious, TogglePreview, ToggleQueue};
+use crate::workers::ingestion::{IngestionEvent, IngestionWorker, SUPPORTED_EXTENSIONS};
+use crate::workers::preview::{
+    PreviewEvent, PreviewRequest, PreviewWorker, is_preview_result_current,
+};
 
 pub const WORKSPACE_KEY_CONTEXT: &str = "SquoziWorkspace";
 
 const OUTER_INSET: f32 = 10.0;
 const CARD_GAP: f32 = 10.0;
+const SLIDER_DEBOUNCE_MS: u64 = 150;
+const MAX_EVENT_DRAIN_BATCH: usize = 64;
 
 #[derive(Debug, Clone, Copy)]
 enum ActiveDrag {
@@ -57,6 +75,9 @@ enum ActiveDrag {
         start_pan_x: f32,
         start_pan_y: f32,
     },
+    QualitySlider {
+        target: SliderTarget,
+    },
 }
 
 struct FocusHandles {
@@ -69,12 +90,6 @@ struct FocusHandles {
     tb_add_folder: FocusHandle,
     q_output_folder: FocusHandle,
     tb_settings: FocusHandle,
-    theme: [FocusHandle; 3],
-    accent: [FocusHandle; 7],
-    surface_style: [FocusHandle; 3],
-    ambient_tint_toggle: FocusHandle,
-    canvas_tone: [FocusHandle; 2],
-    sim_trans: [FocusHandle; 2],
     cta: FocusHandle,
 }
 
@@ -93,21 +108,7 @@ impl FocusHandles {
             tb_add_folder: stop(cx, 6),
             q_output_folder: stop(cx, 7),
             tb_settings: stop(cx, 8),
-            theme: [stop(cx, 9), stop(cx, 10), stop(cx, 11)],
-            accent: [
-                stop(cx, 12),
-                stop(cx, 13),
-                stop(cx, 14),
-                stop(cx, 15),
-                stop(cx, 16),
-                stop(cx, 17),
-                stop(cx, 18),
-            ],
-            surface_style: [stop(cx, 19), stop(cx, 20), stop(cx, 21)],
-            ambient_tint_toggle: stop(cx, 22),
-            canvas_tone: [stop(cx, 23), stop(cx, 24)],
-            sim_trans: [stop(cx, 25), stop(cx, 26)],
-            cta: stop(cx, 27),
+            cta: stop(cx, 9),
         }
     }
 }
@@ -120,17 +121,44 @@ pub struct WorkspaceView {
     surface_style: SurfaceStyle,
     ambient_tint_enabled: bool,
     canvas_tone: CanvasTone,
-    force_transparency_off: bool,
 
     panels: WorkspacePanelState,
     queue_width: f32,
     queue_view_mode: QueueViewMode,
-    queue_items: Vec<MockQueueRow>,
-    backup_items: Vec<MockQueueRow>,
+    queue_items: Vec<QueueItem>,
+    canonical_paths: HashSet<PathBuf>,
     selected_queue_index: usize,
     queue_scroll: UniformListScrollHandle,
 
-    preview_image: Option<Arc<RenderImage>>,
+    // Production compression settings & save mode
+    settings: CompressionSettings,
+    custom_codec_tab: TargetFormat,
+    output_mode: OutputMode,
+    saved_subfolder_name: String,
+    saved_suffix_name: String,
+    saved_custom_folder: Option<PathBuf>,
+    saved_preserve_structure: bool,
+    active_text_field: Option<ActiveTextField>,
+    jpeg_hex_draft: String,
+    slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+
+    // CTA lifecycle flags (batch execution arrives in Brief #04)
+    batch_running: bool,
+    has_completed_run: bool,
+    settings_dirty_after_run: bool,
+
+    // Live Preview state
+    preview_original_image: Option<Arc<RenderImage>>,
+    preview_compressed_image: Option<Arc<RenderImage>>,
+    preview_image_width: u32,
+    preview_image_height: u32,
+    preview_has_alpha: bool,
+    preview_loading: bool,
+    preview_error: Option<String>,
+    preview_request_id: u64,
+    preview_cancel: Arc<AtomicBool>,
+    preview_debounce_task: Option<Task<()>>,
+
     preview_view_mode: PreviewViewMode,
     zoom_multiplier: f32,
     pan_x: f32,
@@ -142,15 +170,43 @@ pub struct WorkspaceView {
 
     active_drag: Option<ActiveDrag>,
 
+    // Dedicated background workers
+    ingestion_worker: IngestionWorker,
+    preview_worker: PreviewWorker,
+    _worker_tasks: Vec<Task<()>>,
+
     app_logo: Option<Arc<RenderImage>>,
     layer0_cache: Option<(Layer0Key, Arc<RenderImage>)>,
 
     drop_hovering: bool,
-    last_dnd_event: String,
     action_hint: String,
 
     focus_handles: FocusHandles,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Drop for WorkspaceView {
+    fn drop(&mut self) {
+        self.preview_cancel.store(true, Ordering::Relaxed);
+        self.ingestion_worker.shutdown();
+        self.preview_worker.shutdown();
+    }
+}
+
+/// Blocks on a `crossbeam_channel::Receiver::recv()` (intended to run strictly on
+/// `cx.background_executor()`, NEVER on the GPUI foreground UI thread) and drains up to
+/// `MAX_EVENT_DRAIN_BATCH` immediately available events into one batch.
+fn recv_event_batch<T>(rx: &Receiver<T>) -> Option<Vec<T>> {
+    let first = rx.recv().ok()?;
+    let mut batch = Vec::with_capacity(8);
+    batch.push(first);
+    while batch.len() < MAX_EVENT_DRAIN_BATCH {
+        match rx.try_recv() {
+            Ok(ev) => batch.push(ev),
+            Err(_) => break,
+        }
+    }
+    Some(batch)
 }
 
 impl WorkspaceView {
@@ -168,8 +224,52 @@ impl WorkspaceView {
             );
         }
 
-        let mock_rows = build_mock_queue_rows();
-        let preview_image = generate_mock_preview_image();
+        let (ingestion_worker, ingestion_rx) = IngestionWorker::spawn();
+        let (preview_worker, preview_rx) = PreviewWorker::spawn();
+
+        // Bridge IngestionWorker crossbeam events to UI thread via background_executor (never block UI).
+        let ingestion_task = cx.spawn(async move |this, cx| {
+            loop {
+                let rx = ingestion_rx.clone();
+                let batch = cx
+                    .background_executor()
+                    .spawn(async move { recv_event_batch(&rx) })
+                    .await;
+                let Some(events) = batch else {
+                    break;
+                };
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        view.apply_ingestion_events(events, cx);
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+
+        // Bridge PreviewWorker crossbeam events to UI thread via background_executor (never block UI).
+        let preview_task = cx.spawn(async move |this, cx| {
+            loop {
+                let rx = preview_rx.clone();
+                let batch = cx
+                    .background_executor()
+                    .spawn(async move { recv_event_batch(&rx) })
+                    .await;
+                let Some(events) = batch else {
+                    break;
+                };
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        view.apply_preview_events(events, cx);
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+            }
+        });
 
         let focus_handles = FocusHandles::new(cx);
         window.focus(&focus_handles.root, cx);
@@ -190,15 +290,36 @@ impl WorkspaceView {
             surface_style: SurfaceStyle::Frosted,
             ambient_tint_enabled: true,
             canvas_tone: CanvasTone::DeepTinted,
-            force_transparency_off: false,
             panels: WorkspacePanelState::both_visible(),
             queue_width: DEFAULT_QUEUE_WIDTH,
             queue_view_mode: QueueViewMode::Card,
-            queue_items: mock_rows.clone(),
-            backup_items: mock_rows,
+            queue_items: Vec::new(),
+            canonical_paths: HashSet::new(),
             selected_queue_index: 0,
             queue_scroll: UniformListScrollHandle::new(),
-            preview_image,
+            settings: CompressionSettings::default(),
+            custom_codec_tab: TargetFormat::Jpeg,
+            output_mode: OutputMode::default(),
+            saved_subfolder_name: DEFAULT_SUBFOLDER_NAME.to_string(),
+            saved_suffix_name: DEFAULT_FILENAME_SUFFIX.to_string(),
+            saved_custom_folder: None,
+            saved_preserve_structure: true,
+            active_text_field: None,
+            jpeg_hex_draft: "#FFFFFF".to_string(),
+            slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            batch_running: false,
+            has_completed_run: false,
+            settings_dirty_after_run: false,
+            preview_original_image: None,
+            preview_compressed_image: None,
+            preview_image_width: 0,
+            preview_image_height: 0,
+            preview_has_alpha: false,
+            preview_loading: false,
+            preview_error: None,
+            preview_request_id: 0,
+            preview_cancel: Arc::new(AtomicBool::new(false)),
+            preview_debounce_task: None,
             preview_view_mode: PreviewViewMode::Split,
             zoom_multiplier: 1.0,
             pan_x: 0.0,
@@ -208,25 +329,23 @@ impl WorkspaceView {
             preview_stage_hovered: false,
             preview_stage_bounds: Rc::new(Cell::new(Bounds::default())),
             active_drag: None,
+            ingestion_worker,
+            preview_worker,
+            _worker_tasks: vec![ingestion_task, preview_task],
             app_logo,
             layer0_cache: None,
             drop_hovering: false,
-            last_dnd_event: "None yet (drop files/folders on Card 1)".to_string(),
-            action_hint: "GPUI-CE DirectX 11 prototype mode".to_string(),
+            action_hint: "Drop images or click + Add Files to begin".to_string(),
             focus_handles,
             _subscriptions: subs,
         }
-    }
-
-    fn effective_os_transparency(&self) -> bool {
-        !self.force_transparency_off && self.os_env.transparency_enabled
     }
 
     fn backdrop_status(&self) -> BackdropStatus {
         BackdropStatus::resolve(BackdropEnvironment {
             surface_style: self.surface_style,
             is_win11: self.os_env.is_win11,
-            os_transparency_enabled: self.effective_os_transparency(),
+            os_transparency_enabled: self.os_env.transparency_enabled,
         })
     }
 
@@ -244,6 +363,521 @@ impl WorkspaceView {
         img
     }
 
+    fn selected_item(&self) -> Option<&QueueItem> {
+        self.queue_items.get(self.selected_queue_index)
+    }
+
+    fn apply_ingestion_events(&mut self, events: Vec<IngestionEvent>, cx: &mut Context<Self>) {
+        let current_gen = self.ingestion_worker.current_generation();
+        let was_empty = self.queue_items.is_empty();
+        let mut changed = false;
+
+        for event in events {
+            match event {
+                IngestionEvent::ItemsBatch { generation, items } => {
+                    if generation != current_gen {
+                        continue;
+                    }
+                    for item in items {
+                        if self.canonical_paths.insert(item.canonical_path.clone()) {
+                            self.queue_items.push(QueueItem {
+                                id: item.id,
+                                path: item.path,
+                                canonical_path: item.canonical_path,
+                                filename: item.filename,
+                                relative_subpath: item.relative_subpath,
+                                input_format: item.input_format,
+                                original_bytes: item.original_bytes,
+                                preview_compressed_bytes: None,
+                                preview_format_changed: false,
+                                status: QueueItemStatus::Pending,
+                                thumbnail: None,
+                            });
+                            changed = true;
+                        }
+                    }
+                }
+                IngestionEvent::ThumbnailReady {
+                    generation,
+                    item_id,
+                    thumbnail,
+                } => {
+                    if generation != current_gen {
+                        continue;
+                    }
+                    if let Some(item) = self.queue_items.iter_mut().find(|i| i.id == item_id) {
+                        item.thumbnail = Some(thumbnail);
+                        changed = true;
+                    }
+                }
+                IngestionEvent::ItemError {
+                    generation,
+                    item_id,
+                    error,
+                } => {
+                    if generation != current_gen {
+                        continue;
+                    }
+                    if let Some(item) = self.queue_items.iter_mut().find(|i| i.id == item_id) {
+                        item.status = QueueItemStatus::Error(error);
+                        changed = true;
+                    }
+                }
+                IngestionEvent::ScanComplete {
+                    generation,
+                    added_count,
+                    skipped_duplicates,
+                    skipped_unsupported,
+                } => {
+                    if generation != current_gen {
+                        continue;
+                    }
+                    self.action_hint = format_ingestion_summary(
+                        added_count,
+                        skipped_duplicates,
+                        skipped_unsupported,
+                    );
+                    changed = true;
+                }
+            }
+        }
+
+        if was_empty && !self.queue_items.is_empty() {
+            self.selected_queue_index = 0;
+            self.reset_preview_viewport();
+            self.schedule_preview(0, cx);
+        }
+
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn apply_preview_events(&mut self, events: Vec<PreviewEvent>, cx: &mut Context<Self>) {
+        let selected_id = self.selected_item().map(|i| i.id);
+        let mut changed = false;
+
+        for event in events {
+            match event {
+                PreviewEvent::OriginalReady(res) => {
+                    if !is_preview_result_current(
+                        self.preview_request_id,
+                        res.request_id,
+                        selected_id,
+                        res.item_id,
+                    ) {
+                        continue;
+                    }
+                    self.preview_original_image = Some(res.original_image);
+                    self.preview_image_width = res.display_width;
+                    self.preview_image_height = res.display_height;
+                    self.preview_has_alpha = res.has_alpha;
+                    self.preview_error = None;
+                    if let Some(item) = self.queue_items.iter_mut().find(|i| i.id == res.item_id) {
+                        item.original_bytes = res.original_bytes;
+                    }
+                    changed = true;
+                }
+                PreviewEvent::CompressedReady(res) => {
+                    if !is_preview_result_current(
+                        self.preview_request_id,
+                        res.request_id,
+                        selected_id,
+                        res.item_id,
+                    ) {
+                        continue;
+                    }
+                    self.preview_compressed_image = Some(res.compressed_image);
+                    self.preview_has_alpha = self.preview_has_alpha || res.has_alpha;
+                    self.preview_loading = false;
+                    self.preview_error = None;
+                    if let Some(item) = self.queue_items.iter_mut().find(|i| i.id == res.item_id) {
+                        item.original_bytes = res.original_bytes;
+                        item.preview_compressed_bytes = Some(res.compressed_bytes);
+                        item.preview_format_changed = res.format_changed;
+                    }
+                    changed = true;
+                }
+                PreviewEvent::Error {
+                    request_id,
+                    item_id,
+                    error,
+                } => {
+                    if !is_preview_result_current(
+                        self.preview_request_id,
+                        request_id,
+                        selected_id,
+                        item_id,
+                    ) {
+                        continue;
+                    }
+                    self.preview_loading = false;
+                    self.preview_error = Some(error.clone());
+                    if let Some(item) = self.queue_items.iter_mut().find(|i| i.id == item_id) {
+                        item.status = QueueItemStatus::Error(error);
+                    }
+                    changed = true;
+                }
+            }
+        }
+
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn reset_preview_viewport(&mut self) {
+        self.zoom_multiplier = 1.0;
+        self.pan_x = 0.0;
+        self.pan_y = 0.0;
+    }
+
+    /// Schedules a Live Preview job with cancel-and-replace and true trailing-edge debounce.
+    /// Pass `debounce_ms == 0` for immediate triggers (selection, preset, format, metadata, toggles)
+    /// or `SLIDER_DEBOUNCE_MS` (~150ms) for continuous slider/hex edits.
+    fn schedule_preview(&mut self, debounce_ms: u64, cx: &mut Context<Self>) {
+        self.preview_request_id = self.preview_request_id.wrapping_add(1);
+        self.preview_cancel.store(true, Ordering::Relaxed);
+        self.preview_debounce_task = None;
+
+        let Some((item_id, item_path)) = self
+            .selected_item()
+            .map(|item| (item.id, item.path.clone()))
+        else {
+            self.preview_original_image = None;
+            self.preview_compressed_image = None;
+            self.preview_image_width = 0;
+            self.preview_image_height = 0;
+            self.preview_loading = false;
+            self.preview_error = None;
+            return;
+        };
+
+        let req_id = self.preview_request_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.preview_cancel = cancel.clone();
+        self.preview_loading = true;
+        self.preview_error = None;
+
+        let request = PreviewRequest {
+            request_id: req_id,
+            item_id,
+            path: item_path,
+            settings: self.settings,
+            cancel: cancel.clone(),
+        };
+
+        if debounce_ms == 0 {
+            self.preview_worker.request(request);
+        } else {
+            // Storing the Task drops any previous pending timer -> true trailing-edge debounce.
+            self.preview_debounce_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(debounce_ms))
+                    .await;
+                let _ = this.update(cx, |view, _cx| {
+                    if view.preview_request_id == req_id && !cancel.load(Ordering::Relaxed) {
+                        view.preview_worker.request(request);
+                    }
+                });
+            }));
+        }
+    }
+
+    fn mark_settings_changed(&mut self, debounce_ms: u64, cx: &mut Context<Self>) {
+        if self.has_completed_run {
+            self.settings_dirty_after_run = true;
+        }
+        // Invalidate stale per-item live-preview compressed byte counts for non-active items.
+        for item in &mut self.queue_items {
+            item.preview_compressed_bytes = None;
+        }
+        self.schedule_preview(debounce_ms, cx);
+        cx.notify();
+    }
+
+    fn ingest_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.action_hint = format!("Scanning {} path(s)...", paths.len());
+        self.ingestion_worker
+            .ingest(paths, self.canonical_paths.clone());
+        cx.notify();
+    }
+
+    fn open_add_files_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    rfd::FileDialog::new()
+                        .set_title("Add Images to Squozi")
+                        .add_filter("Supported Images", SUPPORTED_EXTENSIONS)
+                        .pick_files()
+                })
+                .await;
+            if let Some(paths) = picked {
+                let _ = this.update(cx, |view, cx| view.ingest_paths(paths, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn open_add_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    rfd::FileDialog::new()
+                        .set_title("Add Folder to Squozi")
+                        .pick_folder()
+                })
+                .await;
+            if let Some(dir) = picked {
+                let _ = this.update(cx, |view, cx| view.ingest_paths(vec![dir], cx));
+            }
+        })
+        .detach();
+    }
+
+    fn open_custom_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    rfd::FileDialog::new()
+                        .set_title("Select Output Folder")
+                        .pick_folder()
+                })
+                .await;
+            if let Some(dir) = picked {
+                let _ = this.update(cx, |view, cx| {
+                    view.saved_custom_folder = Some(dir.clone());
+                    view.output_mode = OutputMode::CustomFolder {
+                        path: Some(dir),
+                        preserve_structure: view.saved_preserve_structure,
+                    };
+                    if view.has_completed_run {
+                        view.settings_dirty_after_run = true;
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        self.ingestion_worker.cancel_all();
+        self.preview_cancel.store(true, Ordering::Relaxed);
+        self.preview_debounce_task = None;
+        self.preview_request_id = self.preview_request_id.wrapping_add(1);
+        self.preview_worker.clear_cache();
+
+        self.queue_items.clear();
+        self.canonical_paths.clear();
+        self.selected_queue_index = 0;
+        self.preview_original_image = None;
+        self.preview_compressed_image = None;
+        self.preview_image_width = 0;
+        self.preview_image_height = 0;
+        self.preview_loading = false;
+        self.preview_error = None;
+        self.has_completed_run = false;
+        self.settings_dirty_after_run = false;
+        self.reset_preview_viewport();
+        self.action_hint = "Queue cleared".to_string();
+        cx.notify();
+    }
+
+    fn select_queue_index(&mut self, idx: usize, scroll_into_view: bool, cx: &mut Context<Self>) {
+        if idx >= self.queue_items.len() {
+            return;
+        }
+        if self.selected_queue_index != idx || self.preview_original_image.is_none() {
+            self.selected_queue_index = idx;
+            self.preview_original_image = None;
+            self.preview_compressed_image = None;
+            self.preview_image_width = 0;
+            self.preview_image_height = 0;
+            self.reset_preview_viewport();
+            if scroll_into_view {
+                self.queue_scroll
+                    .scroll_to_item(idx, ScrollStrategy::Nearest);
+            }
+            self.schedule_preview(0, cx);
+            cx.notify();
+        }
+    }
+
+    fn remove_queue_item(&mut self, item_id: u64, cx: &mut Context<Self>) {
+        let Some(pos) = self.queue_items.iter().position(|i| i.id == item_id) else {
+            return;
+        };
+        let removed = self.queue_items.remove(pos);
+        self.canonical_paths.remove(&removed.canonical_path);
+
+        if self.queue_items.is_empty() {
+            self.clear_queue(cx);
+            return;
+        }
+
+        if pos < self.selected_queue_index {
+            self.selected_queue_index -= 1;
+        } else if pos == self.selected_queue_index {
+            self.selected_queue_index = self.selected_queue_index.min(self.queue_items.len() - 1);
+            self.preview_original_image = None;
+            self.preview_compressed_image = None;
+            self.preview_image_width = 0;
+            self.preview_image_height = 0;
+            self.reset_preview_viewport();
+            self.schedule_preview(0, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_slider_ratio(
+        &mut self,
+        target: SliderTarget,
+        ratio: f32,
+        debounce_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let quality = (1.0 + ratio.clamp(0.0, 1.0) * 99.0).round() as u8;
+        match target {
+            SliderTarget::Jpeg => {
+                if self.settings.resolve_jpeg().quality == quality
+                    && self.settings.preset == CompressionPreset::Custom
+                {
+                    return;
+                }
+                self.settings.set_jpeg_quality(quality);
+            }
+            SliderTarget::Png => {
+                if self.settings.png.quality == quality
+                    && self.settings.preset == CompressionPreset::Custom
+                {
+                    return;
+                }
+                self.settings.set_png_quality(quality);
+            }
+            SliderTarget::Webp => {
+                if self.settings.resolve_webp().quality == quality
+                    && self.settings.preset == CompressionPreset::Custom
+                {
+                    return;
+                }
+                self.settings.set_webp_quality(quality);
+            }
+        }
+        self.mark_settings_changed(debounce_ms, cx);
+    }
+
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        if let Some(field) = self.active_text_field {
+            let key = ev.keystroke.key.as_str();
+            if key == "escape" || key == "enter" {
+                self.active_text_field = None;
+                cx.notify();
+                return;
+            }
+            if key == "backspace" {
+                match field {
+                    ActiveTextField::JpegHex => {
+                        self.jpeg_hex_draft.pop();
+                        if let Some(bg) = AlphaBackground::parse_hex(&self.jpeg_hex_draft) {
+                            self.settings.set_jpeg_alpha_background(bg);
+                            self.mark_settings_changed(SLIDER_DEBOUNCE_MS, cx);
+                            return;
+                        }
+                    }
+                    ActiveTextField::SubfolderName => {
+                        self.saved_subfolder_name.pop();
+                        self.output_mode = OutputMode::Subfolder {
+                            name: self.saved_subfolder_name.clone(),
+                        };
+                    }
+                    ActiveTextField::SuffixName => {
+                        self.saved_suffix_name.pop();
+                        self.output_mode = OutputMode::Suffix {
+                            suffix: self.saved_suffix_name.clone(),
+                        };
+                    }
+                }
+                cx.notify();
+                return;
+            }
+            if !ev.keystroke.modifiers.control
+                && !ev.keystroke.modifiers.alt
+                && let Some(ch) = ev.keystroke.key_char.as_deref()
+            {
+                for c in ch.chars() {
+                    match field {
+                        ActiveTextField::JpegHex => {
+                            if self.jpeg_hex_draft.len() < 7 && (c == '#' || c.is_ascii_hexdigit())
+                            {
+                                self.jpeg_hex_draft.push(c.to_ascii_uppercase());
+                            }
+                        }
+                        ActiveTextField::SubfolderName => {
+                            if self.saved_subfolder_name.len() < 48 && is_safe_filename_char(c) {
+                                self.saved_subfolder_name.push(c);
+                            }
+                        }
+                        ActiveTextField::SuffixName => {
+                            if self.saved_suffix_name.len() < 32 && is_safe_filename_char(c) {
+                                self.saved_suffix_name.push(c);
+                            }
+                        }
+                    }
+                }
+                match field {
+                    ActiveTextField::JpegHex => {
+                        if let Some(bg) = AlphaBackground::parse_hex(&self.jpeg_hex_draft) {
+                            self.settings.set_jpeg_alpha_background(bg);
+                            self.mark_settings_changed(SLIDER_DEBOUNCE_MS, cx);
+                            return;
+                        }
+                    }
+                    ActiveTextField::SubfolderName => {
+                        self.output_mode = OutputMode::Subfolder {
+                            name: self.saved_subfolder_name.clone(),
+                        };
+                    }
+                    ActiveTextField::SuffixName => {
+                        self.output_mode = OutputMode::Suffix {
+                            suffix: self.saved_suffix_name.clone(),
+                        };
+                    }
+                }
+                cx.notify();
+            }
+            return;
+        }
+
+        let key = ev.keystroke.key.as_str();
+        if key == "space"
+            && !ev.keystroke.modifiers.modified()
+            && !ev.is_held
+            && self.panels.preview_visible()
+            && !self.queue_items.is_empty()
+        {
+            self.hold_compare_active = true;
+            cx.notify();
+        } else if key == "up" && !ev.keystroke.modifiers.modified() && !self.queue_items.is_empty()
+        {
+            let next = self.selected_queue_index.saturating_sub(1);
+            self.select_queue_index(next, true, cx);
+        } else if key == "down"
+            && !ev.keystroke.modifiers.modified()
+            && !self.queue_items.is_empty()
+        {
+            let next = (self.selected_queue_index + 1).min(self.queue_items.len() - 1);
+            self.select_queue_index(next, true, cx);
+        }
+    }
+
     fn toggle_queue(&mut self, cx: &mut Context<Self>) {
         if !self.panels.toggle_queue() {
             self.action_hint = "Cannot collapse both Queue and Preview simultaneously".to_string();
@@ -254,20 +888,6 @@ impl WorkspaceView {
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         if !self.panels.toggle_preview() {
             self.action_hint = "Cannot collapse both Queue and Preview simultaneously".to_string();
-        }
-        cx.notify();
-    }
-
-    fn toggle_clear_or_restore(&mut self, cx: &mut Context<Self>) {
-        if self.queue_items.is_empty() {
-            self.queue_items = self.backup_items.clone();
-            self.selected_queue_index = 0;
-            self.action_hint = "Restored 300 mock Queue items".to_string();
-        } else {
-            self.queue_items.clear();
-            self.selected_queue_index = 0;
-            self.action_hint =
-                "Queue cleared (click Restore in Queue header to reload 300 items)".to_string();
         }
         cx.notify();
     }
@@ -292,6 +912,7 @@ impl WorkspaceView {
             } => {
                 let dx = f32::from(event.position.x) - start_x;
                 self.queue_width = WorkspacePanelState::clamp_queue_width(start_width + dx);
+                cx.notify();
             }
             ActiveDrag::PreviewSplit {
                 start_x,
@@ -302,6 +923,7 @@ impl WorkspaceView {
                     let dx = f32::from(event.position.x) - start_x;
                     self.split_ratio = (start_ratio + dx / stage_w).clamp(0.06, 0.94);
                 }
+                cx.notify();
             }
             ActiveDrag::PreviewPan {
                 start_pos,
@@ -312,6 +934,8 @@ impl WorkspaceView {
                 let (_fit, _eff, scaled_w, scaled_h) = preview_scale_metrics(
                     f32::from(stage.size.width),
                     f32::from(stage.size.height),
+                    self.preview_image_width,
+                    self.preview_image_height,
                     self.zoom_multiplier,
                 );
                 let max_x = (scaled_w * 0.48).max(0.0);
@@ -320,14 +944,27 @@ impl WorkspaceView {
                 let dy = f32::from(event.position.y - start_pos.y);
                 self.pan_x = (start_pan_x + dx).clamp(-max_x, max_x);
                 self.pan_y = (start_pan_y + dy).clamp(-max_y, max_y);
+                cx.notify();
+            }
+            ActiveDrag::QualitySlider { target } => {
+                let b = self.slider_bounds.get();
+                let w = f32::from(b.size.width);
+                if w > 1.0 {
+                    let ratio =
+                        ((f32::from(event.position.x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
+                    self.apply_slider_ratio(target, ratio, SLIDER_DEBOUNCE_MS, cx);
+                }
             }
         }
-        cx.notify();
     }
 
     fn handle_mouse_up(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
-        if self.active_drag.take().is_some() {
+        if let Some(drag) = self.active_drag.take() {
+            if matches!(drag, ActiveDrag::QualitySlider { .. }) {
+                // Trigger immediate preview on slider release without waiting for remaining debounce.
+                self.schedule_preview(0, cx);
+            }
             changed = true;
         }
         if self.hold_compare_active {
@@ -351,6 +988,8 @@ impl WorkspaceView {
         let (fit_scale, _, _, _) = preview_scale_metrics(
             f32::from(stage.size.width),
             f32::from(stage.size.height),
+            self.preview_image_width,
+            self.preview_image_height,
             self.zoom_multiplier,
         );
         let max_mult = 4.0 / fit_scale.max(0.05);
@@ -365,6 +1004,8 @@ impl WorkspaceView {
         let (fit_scale, _, _, _) = preview_scale_metrics(
             f32::from(stage.size.width),
             f32::from(stage.size.height),
+            self.preview_image_width,
+            self.preview_image_height,
             self.zoom_multiplier,
         );
         let max_mult = 4.0 / fit_scale.max(0.05);
@@ -372,32 +1013,9 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn update_drop_hover(&mut self, inside: bool, paths: &[PathBuf], cx: &mut Context<Self>) {
-        let sample = paths
-            .first()
-            .map(|p| {
-                p.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| p.display().to_string())
-            })
-            .unwrap_or_default();
-        let mut dirty = false;
+    fn update_drop_hover(&mut self, inside: bool, cx: &mut Context<Self>) {
         if self.drop_hovering != inside {
             self.drop_hovering = inside;
-            dirty = true;
-        }
-        if inside && !sample.is_empty() {
-            let next = if paths.len() > 1 {
-                format!("Hovering: {sample} (+{} more)", paths.len() - 1)
-            } else {
-                format!("Hovering: {sample}")
-            };
-            if self.last_dnd_event != next {
-                self.last_dnd_event = next;
-                dirty = true;
-            }
-        }
-        if dirty {
             cx.notify();
         }
     }
@@ -412,10 +1030,10 @@ impl WorkspaceView {
     fn handle_drop(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         self.drop_hovering = false;
         if !paths.is_empty() {
-            self.last_dnd_event = format_dropped_paths(paths);
-            self.action_hint = format!("Dropped {} path(s) onto Card 1", paths.len());
+            self.ingest_paths(paths.to_vec(), cx);
+        } else {
+            cx.notify();
         }
-        cx.notify();
     }
 }
 
@@ -451,7 +1069,6 @@ impl Render for WorkspaceView {
         let viewport = window.viewport_size();
         let vp_w = f32::from(viewport.width).max(360.0);
         let vp_h = f32::from(viewport.height).max(200.0);
-        let scale = window.scale_factor();
 
         let body_top = OUTER_INSET;
         let body_h = (vp_h - OUTER_INSET * 2.0).max(120.0);
@@ -466,22 +1083,28 @@ impl Render for WorkspaceView {
         );
         let vp_size = size(px(vp_w), px(vp_h));
 
-        let active_item = self.queue_items.get(self.selected_queue_index);
-        let active_filename = active_item
-            .map(|i| i.filename.as_str())
-            .unwrap_or("IMG_2026_0001.heic");
-        let active_orig = active_item
-            .map(|i| i.original_size_label.as_str())
-            .unwrap_or("3.42 MB");
-        let active_comp = active_item
-            .map(|i| i.compressed_size_label.as_str())
-            .unwrap_or("1.28 MB");
-        let active_delta = active_item
-            .map(|i| i.delta_label.as_str())
-            .unwrap_or("-62%");
-        let active_summary = active_item
-            .map(|i| i.size_summary.as_str())
-            .unwrap_or("3.42 MB → 1.28 MB");
+        let active_item = self.selected_item();
+        let active_filename = active_item.map(|i| i.filename.as_str()).unwrap_or("");
+        let active_orig_str = active_item
+            .map(|i| format_bytes(i.original_bytes))
+            .unwrap_or_default();
+        let (active_comp_str, active_delta_str, active_summary_str) =
+            if let Some(item) = active_item {
+                if let Some(comp_bytes) = item.preview_compressed_bytes {
+                    let comp = format_bytes(comp_bytes);
+                    let (delta, _) = format_savings_delta(
+                        item.original_bytes,
+                        comp_bytes,
+                        item.preview_format_changed,
+                    );
+                    let summary = format!("{active_orig_str} → {comp}");
+                    (Some(comp), Some(delta), summary)
+                } else {
+                    (None, None, active_orig_str.clone())
+                }
+            } else {
+                (None, None, String::new())
+            };
 
         let queue_visible = self.panels.queue_visible();
         let preview_visible = self.panels.preview_visible();
@@ -493,7 +1116,7 @@ impl Render for WorkspaceView {
             queue_count: self.queue_items.len(),
             queue_view_mode: self.queue_view_mode,
             active_filename,
-            active_size_summary: active_summary,
+            active_size_summary: &active_summary_str,
             app_logo: self.app_logo.as_ref(),
             sidebar_focus: &self.focus_handles.tb_sidebar,
             card_mode_focus: &self.focus_handles.q_mode_card,
@@ -504,178 +1127,259 @@ impl Render for WorkspaceView {
             on_toggle_sidebar: Box::new(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             on_set_view_mode: Box::new(cx.listener(|this, mode, _, cx| {
                 this.queue_view_mode = *mode;
-                this.action_hint = match mode {
-                    QueueViewMode::Card => "Queue switched to Card View (60px)".to_string(),
-                    QueueViewMode::Compact => "Queue switched to Compact List (36px)".to_string(),
-                };
                 cx.notify();
             })),
-            on_clear_or_restore: Box::new(
-                cx.listener(|this, _, _, cx| this.toggle_clear_or_restore(cx)),
-            ),
-            on_add_files: Box::new(cx.listener(|this, _, _, cx| {
-                this.action_hint =
-                    "+ Add Files placeholder (file ingestion arrives in Brief #02)".to_string();
-                cx.notify();
-            })),
-            on_add_folder: Box::new(cx.listener(|this, _, _, cx| {
-                this.action_hint =
-                    "+ Add Folder placeholder (folder scan arrives in Brief #02)".to_string();
-                cx.notify();
-            })),
+            on_clear_or_restore: Box::new(cx.listener(|this, _, _, cx| this.clear_queue(cx))),
+            on_add_files: Box::new(cx.listener(|this, _, _, cx| this.open_add_files_dialog(cx))),
+            on_add_folder: Box::new(cx.listener(|this, _, _, cx| this.open_add_folder_dialog(cx))),
         });
 
-        let mut card1_body = div()
-            .relative()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex_row();
+        let card1_body = if self.queue_items.is_empty() {
+            // Clean centered Empty State inviting Drag & Drop or + Add Files / + Add Folder.
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .p(px(28.))
+                .child(
+                    div()
+                        .size(px(52.))
+                        .rounded(px(14.))
+                        .bg(theme.accent_soft_tint)
+                        .border_1()
+                        .border_color(theme.accent_border_tint)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(Icon::UploadSimple, 24.0, theme.accent_core)),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_UI)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(TEXT_SECTION))
+                        .text_color(theme.text_primary)
+                        .child("Drop images or folders here"),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_UI)
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(TEXT_CONTROL))
+                        .text_color(theme.text_muted)
+                        .text_center()
+                        .child("Supports JPEG, PNG, WebP, BMP, and HEIC/HEIF — 100% offline"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .pt(px(4.))
+                        .child(
+                            button(
+                                &theme,
+                                "empty-add-files",
+                                ButtonKind::Glass,
+                                Some(Icon::FilePlus),
+                                Some("+ Add Files".into()),
+                                None,
+                            )
+                            .h(px(32.))
+                            .px(px(12.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_add_files_dialog(cx);
+                            })),
+                        )
+                        .child(
+                            button(
+                                &theme,
+                                "empty-add-folder",
+                                ButtonKind::Glass,
+                                Some(Icon::FolderPlus),
+                                Some("+ Add Folder".into()),
+                                None,
+                            )
+                            .h(px(32.))
+                            .px(px(12.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_add_folder_dialog(cx);
+                            })),
+                        ),
+                )
+        } else {
+            let mut body = div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex_row();
 
-        if queue_visible {
-            let queue_pane = render_queue_pane(QueuePaneProps {
-                theme: &theme,
-                items: &self.queue_items,
-                selected_index: self.selected_queue_index,
-                view_mode: self.queue_view_mode,
-                scroll_handle: &self.queue_scroll,
-                output_folder_focus: &self.focus_handles.q_output_folder,
-                on_select_item: Box::new(cx.listener(|this, idx, _, cx| {
-                    this.selected_queue_index = *idx;
-                    cx.notify();
-                })),
-                on_open_output_folder: Box::new(cx.listener(|this, _, _, cx| {
-                    this.action_hint =
-                        "Open Output Folder placeholder (wired in Brief #05)".to_string();
-                    cx.notify();
-                })),
-            });
-
-            let mut queue_col = div().h_full().min_w_0();
-            if preview_visible {
-                queue_col = queue_col.w(px(self.queue_width)).flex_none();
-            } else {
-                queue_col = queue_col.flex_1();
-            }
-            card1_body = card1_body.child(queue_col.child(queue_pane));
-        }
-
-        if queue_visible && preview_visible {
-            let hover_accent = theme.accent_core;
-            let current_q_width = self.queue_width;
-            let splitter_dragging = matches!(self.active_drag, Some(ActiveDrag::Splitter { .. }));
-            card1_body = card1_body.child(
-                div()
-                    .id("card1-splitter")
-                    .group("card1-splitter")
-                    .relative()
-                    .w(px(8.))
-                    .mx(px(-4.))
-                    .h_full()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_col_resize()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            if event.click_count >= 2 {
-                                this.active_drag = None;
-                                this.toggle_preview(cx);
-                                cx.stop_propagation();
-                                return;
-                            }
-                            this.active_drag = Some(ActiveDrag::Splitter {
-                                start_x: f32::from(event.position.x),
-                                start_width: current_q_width,
-                            });
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .w(px(2.))
-                            .h(px(44.))
-                            .rounded_full()
-                            .bg(if splitter_dragging {
-                                hover_accent
-                            } else {
-                                transparent()
-                            })
-                            .group_hover("card1-splitter", move |s| s.bg(hover_accent)),
-                    ),
-            );
-        }
-
-        if preview_visible {
-            let current_split = self.split_ratio;
-            let current_pan_x = self.pan_x;
-            let current_pan_y = self.pan_y;
-
-            let preview_pane = render_preview_pane(PreviewPaneProps {
-                theme: &theme,
-                queue_visible,
-                preview_image: self.preview_image.as_ref(),
-                active_original_size: active_orig,
-                active_compressed_size: active_comp,
-                active_delta_label: active_delta,
-                view_mode: self.preview_view_mode,
-                zoom_multiplier: self.zoom_multiplier,
-                pan_x: self.pan_x,
-                pan_y: self.pan_y,
-                split_ratio: self.split_ratio,
-                hold_compare_active: self.hold_compare_active,
-                stage_hovered: self.preview_stage_hovered,
-                stage_bounds: self.preview_stage_bounds.clone(),
-                on_stage_hover: Box::new(cx.listener(|this, hovered, _, cx| {
-                    if this.preview_stage_hovered != *hovered {
-                        this.preview_stage_hovered = *hovered;
+            if queue_visible {
+                let queue_pane = render_queue_pane(QueuePaneProps {
+                    theme: &theme,
+                    items: &self.queue_items,
+                    settings: &self.settings,
+                    selected_index: self.selected_queue_index,
+                    view_mode: self.queue_view_mode,
+                    scroll_handle: &self.queue_scroll,
+                    output_folder_focus: &self.focus_handles.q_output_folder,
+                    on_select_item: Box::new(cx.listener(|this, idx, window, cx| {
+                        this.active_text_field = None;
+                        window.focus(&this.focus_handles.root, cx);
+                        this.select_queue_index(*idx, false, cx);
+                    })),
+                    on_remove_item: Box::new(cx.listener(|this, id, _, cx| {
+                        this.remove_queue_item(*id, cx);
+                    })),
+                    on_open_output_folder: Box::new(cx.listener(|this, _, _, cx| {
+                        this.action_hint =
+                            "Open Output Folder arrives with Batch Export in Brief #04".to_string();
                         cx.notify();
-                    }
-                })),
-                on_pan_start: Box::new(cx.listener(move |this, pos, window, cx| {
-                    window.focus(&this.focus_handles.root, cx);
-                    this.active_drag = Some(ActiveDrag::PreviewPan {
-                        start_pos: *pos,
-                        start_pan_x: current_pan_x,
-                        start_pan_y: current_pan_y,
-                    });
-                })),
-                on_split_start: Box::new(cx.listener(move |this, pos: &Point<Pixels>, _, _| {
-                    this.active_drag = Some(ActiveDrag::PreviewSplit {
-                        start_x: f32::from(pos.x),
-                        start_ratio: current_split,
-                    });
-                })),
-                on_scroll_wheel: Box::new(cx.listener(|this, event, _, cx| {
-                    this.handle_preview_wheel(event, cx);
-                })),
-                on_set_view_mode: Box::new(cx.listener(|this, mode, _, cx| {
-                    this.preview_view_mode = *mode;
-                    cx.notify();
-                })),
-                on_hold_compare_start: Box::new(cx.listener(|this, _, _, cx| {
-                    this.hold_compare_active = true;
-                    cx.notify();
-                })),
-                on_zoom_out: Box::new(cx.listener(|this, _, _, cx| {
-                    this.zoom_by(1.0 / 1.25, cx);
-                })),
-                on_zoom_in: Box::new(cx.listener(|this, _, _, cx| {
-                    this.zoom_by(1.25, cx);
-                })),
-                on_fit: Box::new(cx.listener(|this, _, _, cx| {
-                    this.zoom_multiplier = 1.0;
-                    this.pan_x = 0.0;
-                    this.pan_y = 0.0;
-                    cx.notify();
-                })),
-            });
+                    })),
+                });
 
-            card1_body = card1_body.child(div().flex_1().min_w_0().h_full().child(preview_pane));
-        }
+                let mut queue_col = div().h_full().min_w_0();
+                if preview_visible {
+                    queue_col = queue_col.w(px(self.queue_width)).flex_none();
+                } else {
+                    queue_col = queue_col.flex_1();
+                }
+                body = body.child(queue_col.child(queue_pane));
+            }
+
+            if queue_visible && preview_visible {
+                let hover_accent = theme.accent_core;
+                let current_q_width = self.queue_width;
+                let splitter_dragging =
+                    matches!(self.active_drag, Some(ActiveDrag::Splitter { .. }));
+                body = body.child(
+                    div()
+                        .id("card1-splitter")
+                        .group("card1-splitter")
+                        .relative()
+                        .w(px(8.))
+                        .mx(px(-4.))
+                        .h_full()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_col_resize()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                if event.click_count >= 2 {
+                                    this.active_drag = None;
+                                    this.toggle_preview(cx);
+                                    cx.stop_propagation();
+                                    return;
+                                }
+                                this.active_drag = Some(ActiveDrag::Splitter {
+                                    start_x: f32::from(event.position.x),
+                                    start_width: current_q_width,
+                                });
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .w(px(2.))
+                                .h(px(44.))
+                                .rounded_full()
+                                .bg(if splitter_dragging {
+                                    hover_accent
+                                } else {
+                                    transparent()
+                                })
+                                .group_hover("card1-splitter", move |s| s.bg(hover_accent)),
+                        ),
+                );
+            }
+
+            if preview_visible {
+                let current_split = self.split_ratio;
+                let current_pan_x = self.pan_x;
+                let current_pan_y = self.pan_y;
+
+                let preview_pane = render_preview_pane(PreviewPaneProps {
+                    theme: &theme,
+                    queue_visible,
+                    original_image: self.preview_original_image.as_ref(),
+                    compressed_image: self.preview_compressed_image.as_ref(),
+                    image_width: self.preview_image_width,
+                    image_height: self.preview_image_height,
+                    has_alpha: self.preview_has_alpha,
+                    is_loading: self.preview_loading,
+                    error_message: self.preview_error.as_deref(),
+                    active_original_size: &active_orig_str,
+                    active_compressed_size: active_comp_str.as_deref(),
+                    active_delta_label: active_delta_str.as_deref(),
+                    view_mode: self.preview_view_mode,
+                    zoom_multiplier: self.zoom_multiplier,
+                    pan_x: self.pan_x,
+                    pan_y: self.pan_y,
+                    split_ratio: self.split_ratio,
+                    hold_compare_active: self.hold_compare_active,
+                    stage_hovered: self.preview_stage_hovered,
+                    stage_bounds: self.preview_stage_bounds.clone(),
+                    on_stage_hover: Box::new(cx.listener(|this, hovered, _, cx| {
+                        if this.preview_stage_hovered != *hovered {
+                            this.preview_stage_hovered = *hovered;
+                            cx.notify();
+                        }
+                    })),
+                    on_pan_start: Box::new(cx.listener(move |this, pos, window, cx| {
+                        this.active_text_field = None;
+                        window.focus(&this.focus_handles.root, cx);
+                        this.active_drag = Some(ActiveDrag::PreviewPan {
+                            start_pos: *pos,
+                            start_pan_x: current_pan_x,
+                            start_pan_y: current_pan_y,
+                        });
+                    })),
+                    on_split_start: Box::new(cx.listener(
+                        move |this, pos: &Point<Pixels>, _, _| {
+                            this.active_drag = Some(ActiveDrag::PreviewSplit {
+                                start_x: f32::from(pos.x),
+                                start_ratio: current_split,
+                            });
+                        },
+                    )),
+                    on_scroll_wheel: Box::new(cx.listener(|this, event, _, cx| {
+                        this.handle_preview_wheel(event, cx);
+                    })),
+                    on_set_view_mode: Box::new(cx.listener(|this, mode, _, cx| {
+                        this.preview_view_mode = *mode;
+                        cx.notify();
+                    })),
+                    on_hold_compare_start: Box::new(cx.listener(|this, _, _, cx| {
+                        this.hold_compare_active = true;
+                        cx.notify();
+                    })),
+                    on_zoom_out: Box::new(cx.listener(|this, _, _, cx| {
+                        this.zoom_by(1.0 / 1.25, cx);
+                    })),
+                    on_zoom_in: Box::new(cx.listener(|this, _, _, cx| {
+                        this.zoom_by(1.25, cx);
+                    })),
+                    on_fit: Box::new(cx.listener(|this, _, _, cx| {
+                        this.reset_preview_viewport();
+                        cx.notify();
+                    })),
+                });
+
+                body = body.child(div().flex_1().min_w_0().h_full().child(preview_pane));
+            }
+            body
+        };
 
         let mut card1_shell = div()
             .id("card1-drop-zone")
@@ -686,9 +1390,7 @@ impl Render for WorkspaceView {
             .on_drag_move::<ExternalPaths>(cx.listener(
                 |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                     let inside = event.bounds.contains(&event.event.position);
-                    if let Some(paths) = event.dragged_item().downcast_ref::<ExternalPaths>() {
-                        this.update_drop_hover(inside, paths.paths(), cx);
-                    }
+                    this.update_drop_hover(inside, cx);
                 },
             ))
             .on_file_drop_exit(cx.listener(|this, _, _, cx| {
@@ -700,7 +1402,6 @@ impl Render for WorkspaceView {
             .child(card1_top_bar)
             .child(card1_body);
 
-        // Accent drop-hover overlay over Card 1 only while dragging ExternalPaths over it.
         let external_drag_active = cx
             .active_drag()
             .is_some_and(|d| d.value.downcast_ref::<ExternalPaths>().is_some());
@@ -729,100 +1430,152 @@ impl Render for WorkspaceView {
                             .bg(theme.surface_opaque)
                             .border_1()
                             .border_color(theme.accent_border_tint)
-                            .child(div().text_color(theme.accent_core).child(icon(
-                                Icon::UploadSimple,
-                                24.0,
-                                theme.accent_core,
-                            )))
+                            .child(icon(Icon::UploadSimple, 24.0, theme.accent_core))
                             .child(
                                 div()
                                     .font_family(FONT_UI)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(px(TEXT_SECTION))
                                     .text_color(theme.text_primary)
-                                    .child("Drop files or folders to inspect OS Drag & Drop"),
+                                    .child("Drop images or folders to add to Queue"),
                             ),
                     ),
             );
         }
 
-        let os_env_label = format!(
-            "{} · OS Transparency: {}",
-            self.os_env.display_os_label(),
-            if self.os_env.transparency_enabled {
-                "On"
-            } else {
-                "Off"
-            }
+        let statuses: Vec<QueueItemStatus> =
+            self.queue_items.iter().map(|i| i.status.clone()).collect();
+        let cta_state = compute_cta_state(
+            &statuses,
+            self.batch_running,
+            self.has_completed_run,
+            self.settings_dirty_after_run,
         );
-        let metrics_label = format!("{:.0} x {:.0} · {:.0}% DPI", vp_w, vp_h, scale * 100.0);
 
-        let card2_content = render_prototype_controls(
-            PrototypeControlsProps {
+        let card2_content = render_compression_controls(
+            Box::new(CompressionControlsProps {
                 theme: &theme,
-                resolved_theme,
-                theme_mode: self.theme_mode,
-                accent: self.accent,
-                surface_style: self.surface_style,
-                ambient_tint_enabled: self.ambient_tint_enabled,
-                force_transparency_off: self.force_transparency_off,
-                canvas_tone: self.canvas_tone,
-                backdrop_status_label: status.status_label(),
-                os_environment_label: &os_env_label,
-                window_metrics_label: &metrics_label,
-                last_dnd_event: &self.last_dnd_event,
+                settings: &self.settings,
+                custom_codec_tab: self.custom_codec_tab,
+                output_mode: &self.output_mode,
+                cta_state: &cta_state,
                 action_hint: &self.action_hint,
-                queue_count: self.queue_items.len(),
+                active_text_field: self.active_text_field,
+                jpeg_hex_draft: &self.jpeg_hex_draft,
+                slider_bounds: self.slider_bounds.clone(),
                 settings_focus: &self.focus_handles.tb_settings,
-                theme_focus: &self.focus_handles.theme,
-                accent_focus: &self.focus_handles.accent,
-                surface_focus: &self.focus_handles.surface_style,
-                ambient_tint_focus: &self.focus_handles.ambient_tint_toggle,
-                tone_focus: &self.focus_handles.canvas_tone,
-                trans_focus: &self.focus_handles.sim_trans,
                 cta_focus: &self.focus_handles.cta,
                 on_settings: Box::new(cx.listener(|this, _, _, cx| {
-                    this.action_hint =
-                        "SettingsWindow placeholder (arrives in a later brief)".to_string();
+                    this.action_hint = "Settings window arrives in Brief #05".to_string();
                     cx.notify();
                 })),
-                on_theme_mode: Box::new(cx.listener(|this, mode, _, cx| {
-                    this.theme_mode = *mode;
+                on_output_format: Box::new(cx.listener(|this, fmt, _, cx| {
+                    this.active_text_field = None;
+                    this.settings.output_format = *fmt;
+                    this.mark_settings_changed(0, cx);
+                })),
+                on_preset: Box::new(cx.listener(|this, preset, _, cx| {
+                    this.active_text_field = None;
+                    this.settings.apply_preset(*preset);
+                    this.mark_settings_changed(0, cx);
+                })),
+                on_custom_codec_tab: Box::new(cx.listener(|this, tab, _, cx| {
+                    this.custom_codec_tab = *tab;
                     cx.notify();
                 })),
-                on_accent: Box::new(cx.listener(|this, accent, _, cx| {
-                    this.accent = *accent;
-                    cx.notify();
+                on_slider_start: Box::new(cx.listener(|this, (target, ratio), window, cx| {
+                    this.active_text_field = None;
+                    window.focus(&this.focus_handles.root, cx);
+                    this.active_drag = Some(ActiveDrag::QualitySlider { target: *target });
+                    this.apply_slider_ratio(*target, *ratio, SLIDER_DEBOUNCE_MS, cx);
                 })),
-                on_surface_style: Box::new(cx.listener(|this, style: &SurfaceStyle, _, cx| {
-                    this.surface_style = *style;
-                    this.action_hint = format!("Surface Style: {}", style.display_name());
-                    cx.notify();
+                on_jpeg_progressive: Box::new(cx.listener(|this, val, _, cx| {
+                    this.settings.set_jpeg_progressive(*val);
+                    this.mark_settings_changed(0, cx);
                 })),
-                on_toggle_ambient_tint: Box::new(cx.listener(|this, _, _, cx| {
-                    this.ambient_tint_enabled = !this.ambient_tint_enabled;
-                    this.action_hint = if this.ambient_tint_enabled {
-                        "Ambient Tint: On".to_string()
+                on_jpeg_subsampling: Box::new(cx.listener(|this, sub, _, cx| {
+                    this.settings.set_jpeg_subsampling(*sub);
+                    this.mark_settings_changed(0, cx);
+                })),
+                on_jpeg_alpha_bg: Box::new(cx.listener(|this, bg, _, cx| {
+                    this.settings.set_jpeg_alpha_background(*bg);
+                    if matches!(bg, AlphaBackground::Custom { .. }) {
+                        this.jpeg_hex_draft = bg.to_hex_string();
                     } else {
-                        "Ambient Tint: Off".to_string()
+                        this.active_text_field = None;
+                    }
+                    this.mark_settings_changed(0, cx);
+                })),
+                on_png_lossy: Box::new(cx.listener(|this, val, _, cx| {
+                    this.settings.set_png_lossy(*val);
+                    this.mark_settings_changed(0, cx);
+                })),
+                on_png_effort: Box::new(cx.listener(|this, effort, _, cx| {
+                    this.settings.set_png_effort(*effort);
+                    this.mark_settings_changed(0, cx);
+                })),
+                on_png_dithering: Box::new(cx.listener(|this, val, _, cx| {
+                    this.settings.set_png_dithering(*val);
+                    this.mark_settings_changed(0, cx);
+                })),
+                on_webp_lossless: Box::new(cx.listener(|this, val, _, cx| {
+                    this.settings.set_webp_lossless(*val);
+                    this.mark_settings_changed(0, cx);
+                })),
+                on_webp_effort: Box::new(cx.listener(|this, effort, _, cx| {
+                    this.settings.set_webp_effort(*effort);
+                    this.mark_settings_changed(0, cx);
+                })),
+                on_metadata_mode: Box::new(cx.listener(|this, mode, _, cx| {
+                    this.settings.metadata_mode = *mode;
+                    this.mark_settings_changed(0, cx);
+                })),
+                on_output_mode_kind: Box::new(cx.listener(|this, kind, _, cx| {
+                    this.active_text_field = None;
+                    this.output_mode = match kind {
+                        OutputModeKind::Subfolder => OutputMode::Subfolder {
+                            name: this.saved_subfolder_name.clone(),
+                        },
+                        OutputModeKind::Suffix => OutputMode::Suffix {
+                            suffix: this.saved_suffix_name.clone(),
+                        },
+                        OutputModeKind::CustomFolder => OutputMode::CustomFolder {
+                            path: this.saved_custom_folder.clone(),
+                            preserve_structure: this.saved_preserve_structure,
+                        },
+                        OutputModeKind::Overwrite => OutputMode::Overwrite,
                     };
+                    if this.has_completed_run {
+                        this.settings_dirty_after_run = true;
+                    }
                     cx.notify();
                 })),
-                on_canvas_tone: Box::new(cx.listener(|this, tone: &CanvasTone, _, cx| {
-                    this.canvas_tone = *tone;
-                    this.action_hint = format!("Canvas Tone: {}", tone.display_name());
+                on_browse_custom_folder: Box::new(cx.listener(|this, _, _, cx| {
+                    this.open_custom_folder_dialog(cx);
+                })),
+                on_toggle_preserve_structure: Box::new(cx.listener(|this, _, _, cx| {
+                    this.saved_preserve_structure = !this.saved_preserve_structure;
+                    if let OutputMode::CustomFolder {
+                        preserve_structure, ..
+                    } = &mut this.output_mode
+                    {
+                        *preserve_structure = this.saved_preserve_structure;
+                    }
                     cx.notify();
                 })),
-                on_simulated_transparency: Box::new(cx.listener(|this, force_off, _, cx| {
-                    this.force_transparency_off = *force_off;
+                on_focus_text_field: Box::new(cx.listener(|this, field, window, cx| {
+                    this.active_text_field = *field;
+                    window.focus(&this.focus_handles.root, cx);
                     cx.notify();
                 })),
                 on_cta: Box::new(cx.listener(|this, _, _, cx| {
-                    this.action_hint =
-                        "CTA verified — compression pipeline arrives in later briefs".to_string();
+                    this.action_hint = format!(
+                        "Batch compression ready for {} image(s) — arrives in Brief #04",
+                        this.queue_items.len()
+                    );
                     cx.notify();
                 })),
-            },
+            }),
             window,
         );
 
@@ -859,14 +1612,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "space"
-                    && !ev.keystroke.modifiers.modified()
-                    && !ev.is_held
-                    && this.panels.preview_visible()
-                {
-                    this.hold_compare_active = true;
-                    cx.notify();
-                }
+                this.handle_key_down(ev, cx);
             }))
             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| {
                 if ev.keystroke.key == "space" && this.hold_compare_active {
@@ -883,8 +1629,7 @@ impl Render for WorkspaceView {
                     this.handle_mouse_up(cx);
                 }),
             )
-            // Layer 0 full-window ambient canvas (painted via `paint_image` with 2-texel
-            // edge-clamped padding so DirectX bilinear sampling never bleeds atlas black).
+            // Layer 0 full-window ambient canvas (2-texel edge-clamped padding).
             .child(
                 canvas(
                     |_, _, _| {},
@@ -911,25 +1656,24 @@ impl Render for WorkspaceView {
     }
 }
 
-fn format_dropped_paths(paths: &[PathBuf]) -> String {
-    let total = paths.len();
-    let dirs = paths.iter().filter(|p| p.is_dir()).count();
-    let files = total.saturating_sub(dirs);
+fn is_safe_filename_char(c: char) -> bool {
+    !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+}
 
-    let sample = paths
-        .first()
-        .map(|p| {
-            p.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| p.display().to_string())
-        })
-        .unwrap_or_default();
-
-    let suffix = if total > 1 {
-        format!(" (+{} more)", total - 1)
-    } else {
-        String::new()
-    };
-
-    format!("{total} dropped ({files} file(s), {dirs} folder(s)): {sample}{suffix}")
+fn format_ingestion_summary(
+    added: usize,
+    skipped_duplicates: usize,
+    skipped_unsupported: usize,
+) -> String {
+    let mut parts = vec![format!(
+        "Added {added} {}",
+        if added == 1 { "image" } else { "images" }
+    )];
+    if skipped_duplicates > 0 {
+        parts.push(format!("{skipped_duplicates} duplicate(s) skipped"));
+    }
+    if skipped_unsupported > 0 {
+        parts.push(format!("{skipped_unsupported} unsupported skipped"));
+    }
+    parts.join(" · ")
 }

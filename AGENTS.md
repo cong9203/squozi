@@ -9,6 +9,10 @@ Read the relevant file in `docs/` before modifying any subsystem:
 - `docs/GPUI_UI_GUIDE.md` — Verified `gpui-ce = "=0.3.0"` idioms, fonts/Phosphor SVGs, `WindowControlArea`, `ExternalPaths`, `actions!`, `uniform_list`.
 - `docs/GLASS_RENDERING.md` — GPU-native Raised Luminous Frosted Glass architecture, Layer 0 internal ambient tint, fallbacks, Intel Iris Xe budget.
 
+## 0. Mandatory Progress Tracking (Pre/Post-Task Gate)
+- **Pre-Task Gate (Mandatory):** Before running `/plan`, writing code, or proposing changes, ALWAYS read `PROGRESS.md` first to align with completed milestones, locked invariants, and handoff notes. Never redo or regress completed work.
+- **Post-Task Gate (Mandatory):** Before finishing any Brief or code change (prior to final Check Gate report), ALWAYS update `PROGRESS.md` (Current Snapshot, Milestone Tracker row, any new Locked Invariants, and Handoff Notes for the next Brief). Keep entries concise and factual—do not turn `PROGRESS.md` into a verbose changelog.
+
 ## 1. Non-Negotiable Architecture Rules
 - **Strict Layer Separation:** `crates/squozi-core` MUST remain pure Rust with **zero** dependencies on `gpui`, `gpui_platform`, or Win32 GUI APIs. All business logic, presets, state machines, settings persistence, file safety, and imaging live in `squozi-core`.
 - **No `tokio`:** Do NOT add `tokio` or async runtimes. Use `rayon`, dedicated `std::thread` workers, `crossbeam-channel`, and `Arc<AtomicBool>` cooperative cancellation.

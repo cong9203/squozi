@@ -26,7 +26,7 @@ pub enum Icon {
     Eye,
     Sparkle,
     UploadSimple,
-    Restore,
+    Image,
 }
 
 macro_rules! phosphor {
@@ -56,7 +56,7 @@ impl Icon {
         Self::Eye,
         Self::Sparkle,
         Self::UploadSimple,
-        Self::Restore,
+        Self::Image,
     ];
 
     #[must_use]
@@ -80,7 +80,7 @@ impl Icon {
             Self::Eye => phosphor!("eye-bold.svg"),
             Self::Sparkle => phosphor!("sparkle-bold.svg"),
             Self::UploadSimple => phosphor!("upload-simple-bold.svg"),
-            Self::Restore => phosphor!("arrow-counter-clockwise-bold.svg"),
+            Self::Image => phosphor!("image-bold.svg"),
         }
     }
 }

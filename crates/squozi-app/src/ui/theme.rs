@@ -102,6 +102,8 @@ pub struct Theme {
     pub surface_pressed: Rgba,
     pub queue_row_hover: Rgba,
     pub preview_stage_bg: Rgba,
+    pub checkerboard_a: Rgba,
+    pub checkerboard_b: Rgba,
 
     pub glass_rim: Rgba,
     pub specular_top: Rgba,
@@ -135,6 +137,8 @@ pub struct Theme {
     pub status_optimized: Rgba,
     pub status_optimized_pill: Rgba,
     pub status_warning: Rgba,
+    pub status_error: Rgba,
+    pub status_error_pill: Rgba,
 }
 
 impl Theme {
@@ -200,13 +204,15 @@ impl Theme {
             )
         };
 
-        let (saved, saved_pill, optimized, optimized_pill, warning) = if dark {
+        let (saved, saved_pill, optimized, optimized_pill, warning, error, error_pill) = if dark {
             (
                 color(0x34, 0xD3, 0x99, 1.0),
                 color(0x34, 0xD3, 0x99, 0.14),
                 color(0x38, 0xBD, 0xF8, 1.0),
                 color(0x38, 0xBD, 0xF8, 0.14),
                 color(0xFB, 0xBF, 0x24, 1.0),
+                color(0xF8, 0x71, 0x71, 1.0),
+                color(0xF8, 0x71, 0x71, 0.14),
             )
         } else {
             (
@@ -215,7 +221,14 @@ impl Theme {
                 color(0x03, 0x69, 0xA1, 1.0),
                 color(0x03, 0x69, 0xA1, 0.10),
                 color(0xB4, 0x53, 0x09, 1.0),
+                color(0xDC, 0x26, 0x26, 1.0),
+                color(0xDC, 0x26, 0x26, 0.10),
             )
+        };
+        let (checkerboard_a, checkerboard_b) = if dark {
+            (color(0x23, 0x27, 0x30, 1.0), color(0x1B, 0x1F, 0x27, 1.0))
+        } else {
+            (color(0xE5, 0xE7, 0xEB, 1.0), color(0xF3, 0xF4, 0xF6, 1.0))
         };
 
         let (gbtn_bg, gbtn_hover, gbtn_pressed, gbtn_border, gbtn_shadow) = if effective_glass {
@@ -281,6 +294,8 @@ impl Theme {
                 color(15, 23, 42, 0.039)
             },
             preview_stage_bg: from_core(surface.preview_stage_bg),
+            checkerboard_a,
+            checkerboard_b,
             glass_rim: rim,
             specular_top: specular,
             shadow_lift: sh_lift,
@@ -316,6 +331,8 @@ impl Theme {
             status_optimized: optimized,
             status_optimized_pill: optimized_pill,
             status_warning: warning,
+            status_error: error,
+            status_error_pill: error_pill,
         }
     }
 
