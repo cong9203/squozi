@@ -50,6 +50,14 @@ pub enum SquoziError {
     /// Cooperative cancellation was triggered via `AtomicBool`.
     #[error("operation cancelled")]
     Cancelled,
+
+    /// Filesystem I/O failure during batch read/write/rename.
+    #[error("filesystem I/O error: {0}")]
+    Io(String),
+
+    /// Invalid or unsafe output path / subfolder / suffix configuration.
+    #[error("invalid output path: {0}")]
+    InvalidPath(String),
 }
 
 /// Alias for [`SquoziError`] used across the imaging and core pipeline APIs.

@@ -6,5 +6,6 @@
 //!   decoded cache, full-resolution `ExecutionMode::LivePreview` compression, and `<= 2560px`
 //!   BGRA display textures.
 
+pub mod batch;
 pub mod ingestion;
 pub mod preview;

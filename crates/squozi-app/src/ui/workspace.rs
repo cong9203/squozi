@@ -21,10 +21,10 @@ use gpui::{
 };
 use squozi_core::{
     AccentColor, AlphaBackground, BackdropEnvironment, BackdropStatus, CanvasTone,
-    CompressionPreset, CompressionSettings, DEFAULT_FILENAME_SUFFIX, DEFAULT_QUEUE_WIDTH,
+    CompressionPreset, CompressionSettings, CtaKind, DEFAULT_FILENAME_SUFFIX, DEFAULT_QUEUE_WIDTH,
     DEFAULT_SUBFOLDER_NAME, OutputMode, OutputModeKind, QueueItemStatus, QueueViewMode,
     ResolvedTheme, SurfaceStyle, TargetFormat, ThemeMode, WorkspacePanelState, compute_cta_state,
-    format_bytes, format_savings_delta,
+    default_batch_workers, format_bytes, format_savings_delta, resolve_output_target,
 };
 
 use crate::images::load_titlebar_logo;
@@ -48,6 +48,10 @@ use crate::ui::theme::{
 };
 use crate::ui::titlebar::{CARD2_TOP_BAR_HEIGHT, Card1TopBarProps, render_card1_top_bar};
 use crate::ui::{FocusNext, FocusPrevious, TogglePreview, ToggleQueue};
+use crate::workers::batch::{
+    BatchEvent, BatchJobItem, BatchRunConfig, select_batch_item_ids, spawn_batch_run,
+    strip_verbatim_prefix,
+};
 use crate::workers::ingestion::{IngestionEvent, IngestionWorker, SUPPORTED_EXTENSIONS};
 use crate::workers::preview::{
     PreviewEvent, PreviewRequest, PreviewWorker, is_preview_result_current,
@@ -142,10 +146,15 @@ pub struct WorkspaceView {
     jpeg_hex_draft: String,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
 
-    // CTA lifecycle flags (batch execution arrives in Brief #04)
+    // Batch processing & CTA lifecycle state
     batch_running: bool,
     has_completed_run: bool,
     settings_dirty_after_run: bool,
+    batch_completed: usize,
+    batch_total: usize,
+    batch_cancel: Option<Arc<AtomicBool>>,
+    batch_task: Option<Task<()>>,
+    last_batch_output_dir: Option<PathBuf>,
 
     // Live Preview state
     preview_original_image: Option<Arc<RenderImage>>,
@@ -188,6 +197,9 @@ pub struct WorkspaceView {
 impl Drop for WorkspaceView {
     fn drop(&mut self) {
         self.preview_cancel.store(true, Ordering::Relaxed);
+        if let Some(cancel) = &self.batch_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
         self.ingestion_worker.shutdown();
         self.preview_worker.shutdown();
     }
@@ -310,6 +322,11 @@ impl WorkspaceView {
             batch_running: false,
             has_completed_run: false,
             settings_dirty_after_run: false,
+            batch_completed: 0,
+            batch_total: 0,
+            batch_cancel: None,
+            batch_task: None,
+            last_batch_output_dir: None,
             preview_original_image: None,
             preview_compressed_image: None,
             preview_image_width: 0,
@@ -597,7 +614,7 @@ impl WorkspaceView {
     }
 
     fn ingest_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if paths.is_empty() {
+        if self.batch_running || paths.is_empty() {
             return;
         }
         self.action_hint = format!("Scanning {} path(s)...", paths.len());
@@ -607,6 +624,9 @@ impl WorkspaceView {
     }
 
     fn open_add_files_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.batch_running {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let picked = cx
                 .background_executor()
@@ -625,6 +645,9 @@ impl WorkspaceView {
     }
 
     fn open_add_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.batch_running {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let picked = cx
                 .background_executor()
@@ -669,6 +692,9 @@ impl WorkspaceView {
     }
 
     fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        if self.batch_running {
+            return;
+        }
         self.ingestion_worker.cancel_all();
         self.preview_cancel.store(true, Ordering::Relaxed);
         self.preview_debounce_task = None;
@@ -686,6 +712,7 @@ impl WorkspaceView {
         self.preview_error = None;
         self.has_completed_run = false;
         self.settings_dirty_after_run = false;
+        self.last_batch_output_dir = None;
         self.reset_preview_viewport();
         self.action_hint = "Queue cleared".to_string();
         cx.notify();
@@ -1029,9 +1056,259 @@ impl WorkspaceView {
 
     fn handle_drop(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         self.drop_hovering = false;
+        if self.batch_running {
+            self.action_hint = "Cannot add files while a batch is running".to_string();
+            cx.notify();
+            return;
+        }
         if !paths.is_empty() {
             self.ingest_paths(paths.to_vec(), cx);
         } else {
+            cx.notify();
+        }
+    }
+
+    fn resolved_output_dir(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.last_batch_output_dir
+            && dir.is_dir()
+        {
+            return Some(dir.clone());
+        }
+        if let OutputMode::CustomFolder {
+            path: Some(dir), ..
+        } = &self.output_mode
+            && dir.is_dir()
+        {
+            return Some(dir.clone());
+        }
+        if let Some(item) = self.selected_item() {
+            let target_fmt = self.settings.resolve_target_format(item.input_format);
+            if let Ok(resolved) = resolve_output_target(
+                &item.path,
+                item.relative_subpath.as_deref(),
+                target_fmt,
+                &self.output_mode,
+            ) && resolved.dir.is_dir()
+            {
+                return Some(resolved.dir);
+            }
+        }
+        None
+    }
+
+    fn open_output_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.resolved_output_dir() else {
+            self.action_hint = "No output folder exists yet — run a compression first".to_string();
+            cx.notify();
+            return;
+        };
+        let clean_dir = strip_verbatim_prefix(&dir);
+        match std::process::Command::new("explorer")
+            .arg(&clean_dir)
+            .spawn()
+        {
+            Ok(_) => {
+                self.action_hint = format!("Opened {}", clean_dir.display());
+            }
+            Err(err) => {
+                self.action_hint = format!("Failed to open Explorer: {err}");
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_or_cancel_batch(&mut self, cx: &mut Context<Self>) {
+        if self.batch_running {
+            if let Some(cancel) = &self.batch_cancel {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            self.action_hint = "Cancelling batch...".to_string();
+            cx.notify();
+            return;
+        }
+
+        if matches!(self.output_mode, OutputMode::Overwrite) {
+            self.action_hint =
+                "Overwrite mode with Recycle Bin protection arrives in Brief #05".to_string();
+            cx.notify();
+            return;
+        }
+        if matches!(
+            self.output_mode,
+            OutputMode::CustomFolder { path: None, .. }
+        ) {
+            self.action_hint = "Select a Custom Folder in Save Mode before compressing".to_string();
+            cx.notify();
+            return;
+        }
+
+        let statuses: Vec<QueueItemStatus> =
+            self.queue_items.iter().map(|i| i.status.clone()).collect();
+        let cta = compute_cta_state(
+            &statuses,
+            self.batch_running,
+            self.has_completed_run,
+            self.settings_dirty_after_run,
+        );
+        if !cta.enabled {
+            return;
+        }
+
+        let id_statuses: Vec<(u64, QueueItemStatus)> = self
+            .queue_items
+            .iter()
+            .map(|i| (i.id, i.status.clone()))
+            .collect();
+        let target_ids = select_batch_item_ids(&id_statuses, cta.kind);
+        if target_ids.is_empty() {
+            return;
+        }
+
+        if cta.kind == CtaKind::RecompressAll {
+            for item in &mut self.queue_items {
+                item.status = QueueItemStatus::Pending;
+                item.preview_compressed_bytes = None;
+            }
+        } else {
+            let target_set: HashSet<u64> = target_ids.iter().copied().collect();
+            for item in &mut self.queue_items {
+                if target_set.contains(&item.id) {
+                    item.status = QueueItemStatus::Pending;
+                }
+            }
+        }
+
+        let target_set: HashSet<u64> = target_ids.iter().copied().collect();
+        let job_items: Vec<BatchJobItem> = self
+            .queue_items
+            .iter()
+            .filter(|i| target_set.contains(&i.id))
+            .map(|i| BatchJobItem {
+                id: i.id,
+                path: i.path.clone(),
+                relative_subpath: i.relative_subpath.clone(),
+            })
+            .collect();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.batch_running = true;
+        self.settings_dirty_after_run = false;
+        self.active_text_field = None;
+        self.batch_completed = 0;
+        self.batch_total = job_items.len();
+        self.batch_cancel = Some(cancel.clone());
+        self.action_hint = format!("Compressing {} image(s)...", self.batch_total);
+
+        let rx = spawn_batch_run(BatchRunConfig {
+            worker_threads: default_batch_workers(),
+            settings: self.settings,
+            output_mode: self.output_mode.clone(),
+            items: job_items,
+            cancel,
+        });
+
+        self.batch_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let rx_clone = rx.clone();
+                let batch = cx
+                    .background_executor()
+                    .spawn(async move { recv_event_batch(&rx_clone) })
+                    .await;
+                let Some(events) = batch else {
+                    break;
+                };
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        view.apply_batch_events(events, cx);
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    fn apply_batch_events(&mut self, events: Vec<BatchEvent>, cx: &mut Context<Self>) {
+        let mut changed = false;
+
+        for event in events {
+            match event {
+                BatchEvent::ItemStarted { item_id } => {
+                    if let Some(item) = self.queue_items.iter_mut().find(|i| i.id == item_id) {
+                        item.status = QueueItemStatus::Compressing;
+                        changed = true;
+                    }
+                }
+                BatchEvent::ItemFinished {
+                    item_id,
+                    status,
+                    original_bytes,
+                    compressed_bytes,
+                    format_changed,
+                    output_path,
+                } => {
+                    self.batch_completed = self.batch_completed.saturating_add(1);
+                    if let Some(ref p) = output_path
+                        && let Some(parent) = p.parent()
+                    {
+                        self.last_batch_output_dir = Some(parent.to_path_buf());
+                    }
+                    if let Some(item) = self.queue_items.iter_mut().find(|i| i.id == item_id) {
+                        item.status = status;
+                        item.original_bytes = original_bytes;
+                        item.preview_compressed_bytes = Some(compressed_bytes);
+                        item.preview_format_changed = format_changed;
+                        changed = true;
+                    }
+                }
+                BatchEvent::ItemCancelled { item_id } => {
+                    self.batch_completed = self.batch_completed.saturating_add(1);
+                    if let Some(item) = self.queue_items.iter_mut().find(|i| i.id == item_id) {
+                        item.status = QueueItemStatus::Cancelled;
+                        changed = true;
+                    }
+                }
+                BatchEvent::ItemFailed { item_id, error } => {
+                    self.batch_completed = self.batch_completed.saturating_add(1);
+                    if let Some(item) = self.queue_items.iter_mut().find(|i| i.id == item_id) {
+                        item.status = QueueItemStatus::Error(error);
+                        changed = true;
+                    }
+                }
+                BatchEvent::BatchComplete {
+                    total,
+                    succeeded,
+                    optimized,
+                    cancelled,
+                    failed,
+                    total_original_bytes,
+                    total_output_bytes,
+                    last_output_dir,
+                } => {
+                    self.batch_running = false;
+                    self.batch_cancel = None;
+                    self.batch_task = None;
+                    self.has_completed_run = true;
+                    if let Some(dir) = last_output_dir {
+                        self.last_batch_output_dir = Some(dir);
+                    }
+                    self.action_hint = format_batch_summary(
+                        total,
+                        succeeded,
+                        optimized,
+                        cancelled,
+                        failed,
+                        total_original_bytes,
+                        total_output_bytes,
+                    );
+                    changed = true;
+                }
+            }
+        }
+
+        if changed {
             cx.notify();
         }
     }
@@ -1115,6 +1392,7 @@ impl Render for WorkspaceView {
             queue_visible,
             queue_count: self.queue_items.len(),
             queue_view_mode: self.queue_view_mode,
+            batch_running: self.batch_running,
             active_filename,
             active_size_summary: &active_summary_str,
             app_logo: self.app_logo.as_ref(),
@@ -1223,12 +1501,15 @@ impl Render for WorkspaceView {
                 .flex_row();
 
             if queue_visible {
+                let output_available = self.resolved_output_dir().is_some();
                 let queue_pane = render_queue_pane(QueuePaneProps {
                     theme: &theme,
                     items: &self.queue_items,
                     settings: &self.settings,
                     selected_index: self.selected_queue_index,
                     view_mode: self.queue_view_mode,
+                    batch_running: self.batch_running,
+                    output_available,
                     scroll_handle: &self.queue_scroll,
                     output_folder_focus: &self.focus_handles.q_output_folder,
                     on_select_item: Box::new(cx.listener(|this, idx, window, cx| {
@@ -1237,12 +1518,12 @@ impl Render for WorkspaceView {
                         this.select_queue_index(*idx, false, cx);
                     })),
                     on_remove_item: Box::new(cx.listener(|this, id, _, cx| {
-                        this.remove_queue_item(*id, cx);
+                        if !this.batch_running {
+                            this.remove_queue_item(*id, cx);
+                        }
                     })),
                     on_open_output_folder: Box::new(cx.listener(|this, _, _, cx| {
-                        this.action_hint =
-                            "Open Output Folder arrives with Batch Export in Brief #04".to_string();
-                        cx.notify();
+                        this.open_output_folder(cx);
                     })),
                 });
 
@@ -1459,6 +1740,9 @@ impl Render for WorkspaceView {
                 custom_codec_tab: self.custom_codec_tab,
                 output_mode: &self.output_mode,
                 cta_state: &cta_state,
+                batch_running: self.batch_running,
+                batch_completed: self.batch_completed,
+                batch_total: self.batch_total,
                 action_hint: &self.action_hint,
                 active_text_field: self.active_text_field,
                 jpeg_hex_draft: &self.jpeg_hex_draft,
@@ -1569,11 +1853,7 @@ impl Render for WorkspaceView {
                     cx.notify();
                 })),
                 on_cta: Box::new(cx.listener(|this, _, _, cx| {
-                    this.action_hint = format!(
-                        "Batch compression ready for {} image(s) — arrives in Brief #04",
-                        this.queue_items.len()
-                    );
-                    cx.notify();
+                    this.start_or_cancel_batch(cx);
                 })),
             }),
             window,
@@ -1676,4 +1956,39 @@ fn format_ingestion_summary(
         parts.push(format!("{skipped_unsupported} unsupported skipped"));
     }
     parts.join(" · ")
+}
+
+fn format_batch_summary(
+    total: usize,
+    succeeded: usize,
+    optimized: usize,
+    cancelled: usize,
+    failed: usize,
+    total_original_bytes: u64,
+    total_output_bytes: u64,
+) -> String {
+    if cancelled > 0 {
+        return format!(
+            "Cancelled · {} done, {} cancelled",
+            succeeded + optimized,
+            cancelled
+        );
+    }
+    if failed > 0 && succeeded + optimized == 0 {
+        return format!("Failed ({failed}/{total} errors)");
+    }
+    let saved_str = if total_original_bytes > total_output_bytes && total_original_bytes > 0 {
+        let saved = total_original_bytes - total_output_bytes;
+        let pct = ((saved as f64 / total_original_bytes as f64) * 100.0).round() as u64;
+        format!("Saved {} (-{pct}%)", format_bytes(saved))
+    } else {
+        format!("Processed {} of {total}", succeeded + optimized)
+    };
+    if failed > 0 {
+        format!("{saved_str} · {failed} failed")
+    } else if optimized > 0 && succeeded == 0 {
+        format!("Already optimized ({optimized})")
+    } else {
+        saved_str
+    }
 }

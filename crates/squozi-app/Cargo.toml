@@ -18,6 +18,7 @@ crossbeam-channel.workspace = true
 rfd.workspace = true
 walkdir.workspace = true
 fast_image_resize.workspace = true
+rayon.workspace = true
 
 [build-dependencies]
 winresource.workspace = true

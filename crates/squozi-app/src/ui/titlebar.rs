@@ -40,6 +40,7 @@ pub struct Card1TopBarProps<'a> {
     pub queue_visible: bool,
     pub queue_count: usize,
     pub queue_view_mode: QueueViewMode,
+    pub batch_running: bool,
     pub active_filename: &'a str,
     pub active_size_summary: &'a str,
     pub app_logo: Option<&'a Arc<RenderImage>>,
@@ -104,6 +105,7 @@ fn render_queue_actions(
     t: &Theme,
     queue_count: usize,
     view_mode: QueueViewMode,
+    batch_running: bool,
     focus: (&FocusHandle, &FocusHandle, &FocusHandle),
     on_set_view_mode: UiCallback<QueueViewMode>,
     on_clear_or_restore: UiCallback,
@@ -212,7 +214,7 @@ fn render_queue_actions(
                 )),
         );
 
-    let clear_btn = if queue_count == 0 {
+    let clear_btn = if queue_count == 0 || batch_running {
         disabled_button(t, "q-clear", Some(Icon::Trash), None, false)
             .w(px(26.))
             .h(px(26.))
@@ -245,11 +247,44 @@ fn render_queue_actions(
 fn render_add_buttons(
     t: &Theme,
     compact_labels: bool,
+    batch_running: bool,
     add_files_focus: &FocusHandle,
     add_folder_focus: &FocusHandle,
     on_add_files: UiCallback,
     on_add_folder: UiCallback,
 ) -> Div {
+    let files_label = if compact_labels {
+        "+ Files"
+    } else {
+        "+ Add Files"
+    };
+    let folder_label = if compact_labels {
+        "+ Folder"
+    } else {
+        "+ Add Folder"
+    };
+    if batch_running {
+        return div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .flex_none()
+            .child(disabled_button(
+                t,
+                "tb-add-files",
+                Some(Icon::FilePlus),
+                Some(files_label.into()),
+                false,
+            ))
+            .child(disabled_button(
+                t,
+                "tb-add-folder",
+                Some(Icon::FolderPlus),
+                Some(folder_label.into()),
+                false,
+            ));
+    }
     div()
         .flex()
         .flex_row()
@@ -262,14 +297,7 @@ fn render_add_buttons(
                 "tb-add-files",
                 ButtonKind::Glass,
                 Some(Icon::FilePlus),
-                Some(
-                    if compact_labels {
-                        "+ Files"
-                    } else {
-                        "+ Add Files"
-                    }
-                    .into(),
-                ),
+                Some(files_label.into()),
                 Some(add_files_focus),
             )
             .h(px(28.))
@@ -282,14 +310,7 @@ fn render_add_buttons(
                 "tb-add-folder",
                 ButtonKind::Glass,
                 Some(Icon::FolderPlus),
-                Some(
-                    if compact_labels {
-                        "+ Folder"
-                    } else {
-                        "+ Add Folder"
-                    }
-                    .into(),
-                ),
+                Some(folder_label.into()),
                 Some(add_folder_focus),
             )
             .h(px(28.))
@@ -450,6 +471,7 @@ pub fn render_card1_top_bar(props: Card1TopBarProps<'_>) -> Div {
             t,
             props.queue_count,
             props.queue_view_mode,
+            props.batch_running,
             (
                 props.card_mode_focus,
                 props.compact_mode_focus,
@@ -481,6 +503,7 @@ pub fn render_card1_top_bar(props: Card1TopBarProps<'_>) -> Div {
         .child(render_add_buttons(
             t,
             compact_add,
+            props.batch_running,
             props.add_files_focus,
             props.add_folder_focus,
             props.on_add_files,

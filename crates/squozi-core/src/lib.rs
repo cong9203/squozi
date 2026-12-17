@@ -3,6 +3,7 @@
 //! This crate has zero dependencies on `gpui`, or Win32 GUI APIs.
 
 pub mod backdrop;
+pub mod batch;
 pub mod error;
 pub mod imaging;
 pub mod presets;
@@ -12,6 +13,12 @@ pub mod workspace;
 
 pub use backdrop::{
     BackdropEnvironment, BackdropStatus, GlassParams, GlassParamsKey, SurfaceStyle,
+};
+pub use batch::{
+    BatchItemOutcome, DestinationRegistry, ResolvedOutputTarget, default_batch_workers,
+    default_batch_workers_for_cpus, max_allowed_workers, max_allowed_workers_for_cpus,
+    process_batch_item, resolve_output_target, sanitize_filename_suffix, sanitize_subfolder_name,
+    write_bytes_atomically,
 };
 pub use error::{CoreError, SquoziError};
 pub use imaging::{

@@ -23,8 +23,8 @@ use crate::ui::primitives::{
     segment_option, segmented_track, toggle_switch,
 };
 use crate::ui::theme::{
-    FONT_UI, LINE_HEIGHT_BODY, RADIUS_CONTROL, RADIUS_ITEM, TEXT_BODY, TEXT_CONTROL, TEXT_MICRO,
-    Theme, transparent,
+    FONT_NUM, FONT_UI, LINE_HEIGHT_BODY, RADIUS_CONTROL, RADIUS_ITEM, TEXT_BODY, TEXT_CONTROL,
+    TEXT_MICRO, Theme, tabular_nums, transparent, with_alpha,
 };
 use crate::ui::titlebar::{Card2TopBarProps, render_card2_top_bar};
 
@@ -53,6 +53,9 @@ pub struct CompressionControlsProps<'a> {
     pub custom_codec_tab: TargetFormat,
     pub output_mode: &'a OutputMode,
     pub cta_state: &'a CtaState,
+    pub batch_running: bool,
+    pub batch_completed: usize,
+    pub batch_total: usize,
     pub action_hint: &'a str,
     pub active_text_field: Option<ActiveTextField>,
     pub jpeg_hex_draft: &'a str,
@@ -134,6 +137,9 @@ pub fn render_compression_controls(
     let footer = render_cta_footer(
         t,
         props.cta_state,
+        props.batch_running,
+        props.batch_completed,
+        props.batch_total,
         props.action_hint,
         props.cta_focus,
         props.on_cta,
@@ -160,13 +166,35 @@ pub fn render_compression_controls(
 
     scroll_body = scroll_body.child(metadata_section).child(save_mode_section);
 
+    // Non-blurred container wrapper so mid-batch locking never sets `.opacity(< 1.0)` on a
+    // `.backdrop_blur(...)` surface (`isolated_target_count == 0`).
+    let mut body_wrap = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(scroll_body);
+    if props.batch_running {
+        body_wrap = body_wrap.child(
+            div()
+                .id("controls-batch-lock-overlay")
+                .absolute()
+                .inset_0()
+                .bg(with_alpha(t.surface_subtle, 0.42))
+                .cursor_default()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+        );
+    }
+
     div()
         .flex()
         .flex_col()
         .size_full()
         .bg(transparent())
         .child(top_bar)
-        .child(scroll_body)
+        .child(body_wrap)
         .child(footer)
 }
 
@@ -1050,36 +1078,123 @@ fn render_save_mode_detail(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn render_cta_footer(
     t: &Theme,
     cta_state: &CtaState,
+    batch_running: bool,
+    batch_completed: usize,
+    batch_total: usize,
     action_hint: &str,
     cta_focus: &FocusHandle,
     on_cta: UiCallback,
 ) -> AnyElement {
-    let cta_btn = if cta_state.enabled {
-        button(
+    let mut inner = div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .px(px(14.))
+        .gap(px(6.));
+
+    if batch_running {
+        let ratio = if batch_total == 0 {
+            0.0
+        } else {
+            (batch_completed as f32 / batch_total as f32).clamp(0.0, 1.0)
+        };
+        let progress_bar = div()
+            .w_full()
+            .h(px(4.))
+            .rounded_full()
+            .bg(t.surface_subtle)
+            .overflow_hidden()
+            .child(
+                div()
+                    .h_full()
+                    .w(gpui::relative(ratio))
+                    .rounded_full()
+                    .bg(t.accent_core),
+            );
+        let cancel_btn = button(
             t,
-            "ctrl-cta",
-            ButtonKind::Primary,
-            Some(Icon::Sparkle),
+            "ctrl-cta-cancel",
+            ButtonKind::Secondary,
+            Some(Icon::Close),
             Some(cta_state.label.clone().into()),
             Some(cta_focus),
         )
         .w_full()
-        .h(px(38.))
-        .on_click(move |_, w, cx| on_cta(&(), w, cx))
+        .h(px(36.))
+        .border_color(t.status_error)
+        .text_color(t.status_error)
+        .on_click(move |_, w, cx| on_cta(&(), w, cx));
+
+        let counter_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
+            .w_full()
+            .text_size(px(TEXT_CONTROL))
+            .text_color(t.text_secondary)
+            .child(
+                div()
+                    .font_family(FONT_NUM)
+                    .font_features(tabular_nums())
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("{batch_completed} / {batch_total}")),
+            )
+            .child(
+                div()
+                    .font_family(FONT_UI)
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(t.text_muted)
+                    .child("images processed"),
+            );
+
+        inner = inner
+            .child(progress_bar)
+            .child(cancel_btn)
+            .child(counter_row);
     } else {
-        disabled_button(
-            t,
-            "ctrl-cta",
-            Some(Icon::Sparkle),
-            Some(cta_state.label.clone().into()),
-            true,
-        )
-        .w_full()
-    };
+        let cta_btn = if cta_state.enabled {
+            button(
+                t,
+                "ctrl-cta",
+                ButtonKind::Primary,
+                Some(Icon::Sparkle),
+                Some(cta_state.label.clone().into()),
+                Some(cta_focus),
+            )
+            .w_full()
+            .h(px(38.))
+            .on_click(move |_, w, cx| on_cta(&(), w, cx))
+        } else {
+            disabled_button(
+                t,
+                "ctrl-cta",
+                Some(Icon::Sparkle),
+                Some(cta_state.label.clone().into()),
+                true,
+            )
+            .w_full()
+        };
+
+        inner = inner.child(cta_btn).child(
+            div()
+                .w_full()
+                .font_family(FONT_UI)
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(TEXT_CONTROL))
+                .text_color(t.text_muted)
+                .text_center()
+                .truncate()
+                .child(action_hint.to_string()),
+        );
+    }
 
     div()
         .flex()
@@ -1088,27 +1203,7 @@ fn render_cta_footer(
         .h(px(FOOTER_HEIGHT))
         .flex_none()
         .bg(transparent())
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .px(px(14.))
-                .gap(px(6.))
-                .child(cta_btn)
-                .child(
-                    div()
-                        .w_full()
-                        .font_family(FONT_UI)
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(TEXT_CONTROL))
-                        .text_color(t.text_muted)
-                        .text_center()
-                        .text_ellipsis()
-                        .child(action_hint.to_string()),
-                ),
-        )
+        .child(inner)
         .into_any_element()
 }
 

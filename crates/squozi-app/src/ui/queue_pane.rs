@@ -17,7 +17,7 @@ use squozi_core::{
 
 use crate::ui::UiCallback;
 use crate::ui::icons::{Icon, icon};
-use crate::ui::primitives::{ButtonKind, badge, button};
+use crate::ui::primitives::{ButtonKind, badge, button, disabled_button};
 use crate::ui::theme::{
     FONT_NUM, FONT_UI, LINE_HEIGHT_BODY, LINE_HEIGHT_MICRO, RADIUS_BADGE, RADIUS_CONTROL,
     RADIUS_ITEM, TEXT_BODY, TEXT_CONTROL, TEXT_MICRO, TEXT_SECTION, Theme, tabular_nums,
@@ -35,8 +35,7 @@ pub struct QueueItem {
     pub path: PathBuf,
     pub canonical_path: PathBuf,
     pub filename: String,
-    /// Relative path inside a dropped/picked folder (consumed by Brief #04 Preserve Folder Structure).
-    #[allow(dead_code)]
+    /// Relative path inside a dropped/picked folder (consumed by `Preserve Folder Structure`).
     pub relative_subpath: Option<PathBuf>,
     pub input_format: InputFormat,
     pub original_bytes: u64,
@@ -44,6 +43,16 @@ pub struct QueueItem {
     pub preview_format_changed: bool,
     pub status: QueueItemStatus,
     pub thumbnail: Option<Arc<RenderImage>>,
+}
+
+/// Semantic badge style for a Queue row.
+enum QueueRowBadge {
+    None,
+    Compressing,
+    Saved(String),
+    Optimized,
+    Cancelled,
+    Error,
 }
 
 impl QueueItem {
@@ -63,25 +72,32 @@ impl QueueItem {
         }
     }
 
-    /// Returns `(size_summary, optional_delta_label, is_optimized, is_error)`.
-    #[must_use]
-    pub fn size_display(&self) -> (String, Option<String>, bool, bool) {
-        if let QueueItemStatus::Error(ref msg) = self.status {
-            let short = if msg.len() > 36 {
-                format!("{}...", &msg[..33])
-            } else {
-                msg.clone()
-            };
-            return (short, Some("Error".to_string()), false, true);
-        }
+    /// Returns `(size_summary, badge_kind, is_error_text)`.
+    fn status_display(&self) -> (String, QueueRowBadge, bool) {
         let orig = format_bytes(self.original_bytes);
-        if let Some(comp_bytes) = self.preview_compressed_bytes {
-            let comp = format_bytes(comp_bytes);
-            let (delta, is_opt) =
-                format_savings_delta(self.original_bytes, comp_bytes, self.preview_format_changed);
-            (format!("{orig} → {comp}"), Some(delta), is_opt, false)
-        } else {
-            (orig, None, false, false)
+        match &self.status {
+            QueueItemStatus::Compressing => (orig, QueueRowBadge::Compressing, false),
+            QueueItemStatus::Cancelled => (orig, QueueRowBadge::Cancelled, false),
+            QueueItemStatus::Error(msg) => (msg.clone(), QueueRowBadge::Error, true),
+            QueueItemStatus::Optimized => (orig, QueueRowBadge::Optimized, false),
+            QueueItemStatus::Done | QueueItemStatus::Pending => {
+                if let Some(comp_bytes) = self.preview_compressed_bytes {
+                    let comp = format_bytes(comp_bytes);
+                    let (delta, is_opt) = format_savings_delta(
+                        self.original_bytes,
+                        comp_bytes,
+                        self.preview_format_changed,
+                    );
+                    let kind = if is_opt {
+                        QueueRowBadge::Optimized
+                    } else {
+                        QueueRowBadge::Saved(delta)
+                    };
+                    (format!("{orig} → {comp}"), kind, false)
+                } else {
+                    (orig, QueueRowBadge::None, false)
+                }
+            }
         }
     }
 }
@@ -92,6 +108,8 @@ pub struct QueuePaneProps<'a> {
     pub settings: &'a CompressionSettings,
     pub selected_index: usize,
     pub view_mode: QueueViewMode,
+    pub batch_running: bool,
+    pub output_available: bool,
     pub scroll_handle: &'a UniformListScrollHandle,
     pub output_folder_focus: &'a FocusHandle,
     pub on_select_item: UiCallback<usize>,
@@ -140,6 +158,7 @@ pub fn render_queue_pane(props: QueuePaneProps<'_>) -> Div {
         let settings = *props.settings;
         let selected_index = props.selected_index;
         let view_mode = props.view_mode;
+        let batch_running = props.batch_running;
         let on_select = Rc::new(props.on_select_item);
         let on_remove = Rc::new(props.on_remove_item);
         uniform_list(
@@ -157,6 +176,7 @@ pub fn render_queue_pane(props: QueuePaneProps<'_>) -> Div {
                             idx == selected_index,
                             idx + 1 < total_count,
                             view_mode,
+                            batch_running,
                             on_select.clone(),
                             on_remove.clone(),
                         )
@@ -205,7 +225,7 @@ pub fn render_queue_pane(props: QueuePaneProps<'_>) -> Div {
                 )
                 .child(div().font_family(FONT_UI).child(count_suffix)),
         )
-        .child(
+        .child(if props.output_available {
             button(
                 t,
                 "q-open-output",
@@ -216,8 +236,16 @@ pub fn render_queue_pane(props: QueuePaneProps<'_>) -> Div {
             )
             .h(px(28.))
             .px(px(8.))
-            .on_click(move |_, window, cx| on_open_output_folder(&(), window, cx)),
-        );
+            .on_click(move |_, window, cx| on_open_output_folder(&(), window, cx))
+        } else {
+            disabled_button(
+                t,
+                "q-open-output",
+                Some(Icon::FolderOpen),
+                Some("Output".into()),
+                false,
+            )
+        });
 
     div()
         .flex()
@@ -237,6 +265,7 @@ fn render_queue_row(
     selected: bool,
     show_divider: bool,
     mode: QueueViewMode,
+    batch_running: bool,
     on_select: Rc<UiCallback<usize>>,
     on_remove: Rc<UiCallback<u64>>,
 ) -> Div {
@@ -250,14 +279,50 @@ fn render_queue_row(
     let item_id = row.id;
 
     let conversion_badge = row.conversion_badge(settings);
-    let (size_summary, delta_opt, is_optimized, is_error) = row.size_display();
+    let (size_summary, badge_kind, is_error) = row.status_display();
 
-    let (delta_fg, delta_bg) = if is_error {
-        (t.status_error, t.status_error_pill)
-    } else if is_optimized {
-        (t.status_optimized, t.status_optimized_pill)
-    } else {
-        (t.status_saved, t.status_saved_pill)
+    let status_badge: Option<Div> = match badge_kind {
+        QueueRowBadge::None => None,
+        QueueRowBadge::Compressing => Some(badge(
+            t,
+            "Compressing",
+            t.accent_core,
+            t.accent_soft_tint,
+            false,
+            false,
+        )),
+        QueueRowBadge::Saved(delta) => Some(badge(
+            t,
+            delta,
+            t.status_saved,
+            t.status_saved_pill,
+            false,
+            true,
+        )),
+        QueueRowBadge::Optimized => Some(badge(
+            t,
+            "Optimized",
+            t.status_optimized,
+            t.status_optimized_pill,
+            false,
+            false,
+        )),
+        QueueRowBadge::Cancelled => Some(badge(
+            t,
+            "Cancelled",
+            t.status_warning,
+            with_alpha(t.status_warning, 0.14),
+            false,
+            false,
+        )),
+        QueueRowBadge::Error => Some(badge(
+            t,
+            "Error",
+            t.status_error,
+            t.status_error_pill,
+            false,
+            false,
+        )),
     };
 
     let thumb_size = if is_card { 40.0 } else { 22.0 };
@@ -376,7 +441,9 @@ fn render_queue_row(
                 false,
             ));
         }
-        top_line = top_line.child(remove_btn);
+        if !batch_running {
+            top_line = top_line.child(remove_btn);
+        }
 
         let mut bottom_line = div()
             .flex()
@@ -404,15 +471,8 @@ fn render_queue_row(
                     .truncate()
                     .child(size_summary),
             );
-        if let Some(delta_label) = delta_opt {
-            bottom_line = bottom_line.child(badge(
-                t,
-                delta_label,
-                delta_fg,
-                delta_bg,
-                false,
-                !is_optimized && !is_error,
-            ));
+        if let Some(sb) = status_badge {
+            bottom_line = bottom_line.child(sb);
         }
 
         inner = inner.child(
@@ -450,17 +510,12 @@ fn render_queue_row(
                 false,
             ));
         }
-        if let Some(delta_label) = delta_opt {
-            inner = inner.child(badge(
-                t,
-                delta_label,
-                delta_fg,
-                delta_bg,
-                false,
-                !is_optimized && !is_error,
-            ));
+        if let Some(sb) = status_badge {
+            inner = inner.child(sb);
         }
-        inner = inner.child(remove_btn);
+        if !batch_running {
+            inner = inner.child(remove_btn);
+        }
     }
 
     let mut wrapper = div()

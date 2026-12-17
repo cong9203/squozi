@@ -5783,6 +5783,7 @@ dependencies = [
  "gpui_ce_platform",
  "image",
  "raw-window-handle",
+ "rayon",
  "rfd",
  "squozi-core",
  "velopack",
