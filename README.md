@@ -54,16 +54,18 @@ Most image compressors are either slow web tools with upload limits, clunky lega
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/hero-light.png" alt="Squozi App — Light Mode" />
-      <p align="center"><sub>Squozi App — Dark Mode</sub></p>
+      <img src="docs/screenshots/hero-light.png" alt="Squozi Main Workspace — Light Mode" />
+      <p align="center"><sub>Main Workspace (Light) — Frosted glass UI & real-time Split preview</sub></p>
     </td>
+    <td width="50%">
+      <img src="docs/screenshots/hero-dark.png" alt="Squozi Main Workspace — Dark Mode" />
+      <p align="center"><sub>Main Workspace (Dark) — Deep tinted canvas & live byte delta</sub></p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%">
       <img src="docs/screenshots/settings-light.png" alt="Squozi Settings — Light Mode" />
       <p align="center"><sub>Settings (Light) — Live-applied themes, 7 accent colors & glass presets</sub></p>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/hero-dark.png" alt="Squozi App — Dark Mode" />
-      <p align="center"><sub>Squozi App — Dark Mode</sub></p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/settings-dark.png" alt="Squozi Settings — Dark Mode" />
