@@ -14,7 +14,8 @@ use crate::ui::primitives::{
     ButtonKind, accent_swatch, button, segment_option, segmented_track, toggle_switch,
 };
 use crate::ui::theme::{
-    FONT_NUMERIC, FONT_UI, RADIUS_ITEM, Theme, from_core, tabular_nums, transparent,
+    FONT_NUM, FONT_UI, LINE_HEIGHT_BODY, RADIUS_ITEM, TEXT_BODY, TEXT_CONTROL, TEXT_MICRO, Theme,
+    from_core, tabular_nums, transparent,
 };
 use crate::ui::titlebar::{Card2TopBarProps, render_card2_top_bar};
 
@@ -157,8 +158,8 @@ pub fn render_prototype_controls(props: PrototypeControlsProps<'_>, window: &Win
                 .child(
                     div()
                         .font_family(FONT_UI)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(12.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(TEXT_CONTROL))
                         .text_color(t.text_secondary)
                         .child(props.accent.display_name()),
                 ),
@@ -230,7 +231,7 @@ pub fn render_prototype_controls(props: PrototypeControlsProps<'_>, window: &Win
                     div()
                         .font_family(FONT_UI)
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(12.))
+                        .text_size(px(TEXT_CONTROL))
                         .text_color(t.text_muted)
                         .text_ellipsis()
                         .child("Internal canvas accent glow"),
@@ -331,8 +332,8 @@ pub fn render_prototype_controls(props: PrototypeControlsProps<'_>, window: &Win
                 .child(
                     div()
                         .font_family(FONT_UI)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(12.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(TEXT_CONTROL))
                         .text_color(if t.effective_glass {
                             t.status_saved
                         } else {
@@ -348,20 +349,20 @@ pub fn render_prototype_controls(props: PrototypeControlsProps<'_>, window: &Win
                 .gap(px(2.))
                 .child(
                     div()
-                        .font_family(FONT_NUMERIC)
+                        .font_family(FONT_NUM)
                         .font_features(tabular_nums())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(11.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(TEXT_CONTROL))
                         .text_color(t.text_secondary)
                         .text_ellipsis()
                         .child(props.os_environment_label.to_string()),
                 )
                 .child(
                     div()
-                        .font_family(FONT_NUMERIC)
+                        .font_family(FONT_NUM)
                         .font_features(tabular_nums())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(11.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(TEXT_CONTROL))
                         .text_color(t.text_muted)
                         .text_ellipsis()
                         .child(props.window_metrics_label.to_string()),
@@ -375,10 +376,10 @@ pub fn render_prototype_controls(props: PrototypeControlsProps<'_>, window: &Win
                 .child(telemetry_kicker(t, "LAST OS DRAG & DROP"))
                 .child(
                     div()
-                        .font_family(FONT_NUMERIC)
+                        .font_family(FONT_NUM)
                         .font_features(tabular_nums())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(12.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(TEXT_CONTROL))
                         .text_color(t.text_primary)
                         .child(props.last_dnd_event.to_string()),
                 ),
@@ -404,7 +405,6 @@ pub fn render_prototype_controls(props: PrototypeControlsProps<'_>, window: &Win
         .child(sim_trans_section)
         .child(telemetry_card);
 
-    let cta_label = format!("Compress ({}) · CTA Test", props.queue_count);
     let footer = div()
         .flex()
         .flex_col()
@@ -426,13 +426,25 @@ pub fn render_prototype_controls(props: PrototypeControlsProps<'_>, window: &Win
                         "ctrl-cta",
                         ButtonKind::Primary,
                         Some(Icon::Sparkle),
-                        Some(cta_label.into()),
+                        None,
                         Some(props.cta_focus),
                     )
                     .w_full()
-                    .h(px(36.))
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .h(px(38.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .child(div().font_family(FONT_UI).child("Compress ("))
+                            .child(
+                                div()
+                                    .font_family(FONT_NUM)
+                                    .font_features(tabular_nums())
+                                    .child(props.queue_count.to_string()),
+                            )
+                            .child(div().font_family(FONT_UI).child(") · CTA Test")),
+                    )
                     .on_click(move |_, w, cx| on_cta(&(), w, cx)),
                 )
                 .child(
@@ -440,7 +452,7 @@ pub fn render_prototype_controls(props: PrototypeControlsProps<'_>, window: &Win
                         .w_full()
                         .font_family(FONT_UI)
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(11.5))
+                        .text_size(px(TEXT_CONTROL))
                         .text_color(t.text_muted)
                         .text_center()
                         .text_ellipsis()
@@ -462,18 +474,17 @@ fn section_label(t: &Theme, text: &'static str) -> Div {
     div()
         .font_family(FONT_UI)
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(13.))
-        .line_height(px(18.))
+        .text_size(px(TEXT_BODY))
+        .line_height(px(LINE_HEIGHT_BODY))
         .text_color(t.text_primary)
         .child(text)
 }
 
 fn telemetry_kicker(t: &Theme, text: &'static str) -> Div {
     div()
-        .font_family(FONT_NUMERIC)
-        .font_features(tabular_nums())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(10.5))
+        .font_family(FONT_UI)
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(TEXT_MICRO))
         .text_color(t.text_muted)
         .child(text)
 }

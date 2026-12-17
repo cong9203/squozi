@@ -22,7 +22,8 @@ use crate::mock_data::{PREVIEW_IMAGE_HEIGHT, PREVIEW_IMAGE_WIDTH};
 use crate::ui::UiCallback;
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{
-    FONT_NUMERIC, FONT_UI, RADIUS_BADGE, RADIUS_ITEM, Theme, tabular_nums, transparent, with_alpha,
+    FONT_NUM, FONT_UI, RADIUS_BADGE, RADIUS_ITEM, TEXT_CONTROL, Theme, tabular_nums, transparent,
+    with_alpha,
 };
 
 const STAGE_PAD_X: f32 = 24.0;
@@ -315,47 +316,63 @@ pub fn render_preview_pane(props: PreviewPaneProps<'_>) -> Div {
     }
 
     if show_orig_badge {
-        let orig_label = if props.hold_compare_active {
-            "Original (Hold)".to_string()
+        let orig_fg = with_alpha(t.text_primary, t.text_primary.alpha * badge_opacity);
+        let orig_content = if props.hold_compare_active {
+            div()
+                .font_family(FONT_UI)
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(TEXT_CONTROL))
+                .text_color(orig_fg)
+                .whitespace_nowrap()
+                .child("Original (Hold)")
         } else if stage_w < 340.0 {
-            "Original".to_string()
+            div()
+                .font_family(FONT_UI)
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(TEXT_CONTROL))
+                .text_color(orig_fg)
+                .whitespace_nowrap()
+                .child("Original")
         } else {
-            format!("Original · {}", props.active_original_size)
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(TEXT_CONTROL))
+                .text_color(orig_fg)
+                .whitespace_nowrap()
+                .child(div().font_family(FONT_UI).child("Original · "))
+                .child(
+                    div()
+                        .font_family(FONT_NUM)
+                        .font_features(tabular_nums())
+                        .child(props.active_original_size.to_string()),
+                )
         };
         stage = stage.child(
-            floating_pill(t, pill_blur, 24.0, RADIUS_BADGE, badge_opacity)
+            floating_pill(t, pill_blur, 26.0, RADIUS_BADGE, badge_opacity)
                 .absolute()
                 .left(px(12.))
                 .top(px(12.))
                 .max_w(px(max_badge_w))
                 .px(px(8.))
-                .child(
-                    div()
-                        .font_family(FONT_NUMERIC)
-                        .font_features(tabular_nums())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(10.5))
-                        .text_color(with_alpha(
-                            t.text_primary,
-                            t.text_primary.alpha * badge_opacity,
-                        ))
-                        .text_ellipsis()
-                        .child(orig_label),
-                ),
+                .child(orig_content),
         );
     }
 
     if show_comp_badge {
-        let comp_label = if stage_w < 410.0 {
-            format!("Compressed · {}", props.active_delta_label)
+        let comp_fg = with_alpha(t.accent_core, t.accent_core.alpha * badge_opacity);
+        let comp_metric = if stage_w < 410.0 {
+            props.active_delta_label.to_string()
         } else {
             format!(
-                "Compressed · {} ({})",
+                "{} ({})",
                 props.active_compressed_size, props.active_delta_label
             )
         };
         stage = stage.child(
-            floating_pill(t, pill_blur, 24.0, RADIUS_BADGE, badge_opacity)
+            floating_pill(t, pill_blur, 26.0, RADIUS_BADGE, badge_opacity)
                 .absolute()
                 .right(px(12.))
                 .top(px(12.))
@@ -363,16 +380,20 @@ pub fn render_preview_pane(props: PreviewPaneProps<'_>) -> Div {
                 .px(px(8.))
                 .child(
                     div()
-                        .font_family(FONT_NUMERIC)
-                        .font_features(tabular_nums())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(10.5))
-                        .text_color(with_alpha(
-                            t.accent_core,
-                            t.accent_core.alpha * badge_opacity,
-                        ))
-                        .text_ellipsis()
-                        .child(comp_label),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(TEXT_CONTROL))
+                        .text_color(comp_fg)
+                        .whitespace_nowrap()
+                        .child(div().font_family(FONT_UI).child("Compressed · "))
+                        .child(
+                            div()
+                                .font_family(FONT_NUM)
+                                .font_features(tabular_nums())
+                                .child(comp_metric),
+                        ),
                 ),
         );
     }
@@ -517,11 +538,11 @@ fn render_bottom_pill(
                 })
                 .font_family(FONT_UI)
                 .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
                     FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
                 })
-                .text_size(px(11.5))
+                .text_size(px(TEXT_CONTROL))
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .hover(move |s| if active { s } else { s.bg(hover) })
@@ -575,8 +596,8 @@ fn render_bottom_pill(
         hold_btn = hold_btn.child(
             div()
                 .font_family(FONT_UI)
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(11.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(TEXT_CONTROL))
                 .text_color(t.text_primary)
                 .whitespace_nowrap()
                 .child("Compare"),
@@ -606,10 +627,10 @@ fn render_bottom_pill(
                 .min_w(px(38.))
                 .flex()
                 .justify_center()
-                .font_family(FONT_NUMERIC)
+                .font_family(FONT_NUM)
                 .font_features(tabular_nums())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(TEXT_CONTROL))
                 .text_color(t.text_primary)
                 .whitespace_nowrap()
                 .child(format!("{zoom_pct}%")),
@@ -638,8 +659,8 @@ fn render_bottom_pill(
                 .px(px(6.))
                 .rounded(px(RADIUS_BADGE))
                 .font_family(FONT_UI)
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(11.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(TEXT_CONTROL))
                 .text_color(t.text_primary)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))

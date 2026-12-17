@@ -26,7 +26,8 @@ use crate::ui::UiCallback;
 use crate::ui::icons::{Icon, icon};
 use crate::ui::primitives::{ButtonKind, FOCUS_RING_PX, button, hairline};
 use crate::ui::theme::{
-    CARD_SMOOTHING, FONT_NUMERIC, FONT_UI, RADIUS_CARD, Theme, tabular_nums, transparent,
+    CARD_SMOOTHING, FONT_NUM, FONT_UI, LINE_HEIGHT_BODY, LINE_HEIGHT_CONTROL, RADIUS_CARD,
+    TEXT_BODY, TEXT_CONTROL, Theme, tabular_nums, transparent,
 };
 
 pub const CARD1_TIER1_HEIGHT: f32 = 40.0;
@@ -268,9 +269,8 @@ fn render_add_buttons(
                 ),
                 Some(add_files_focus),
             )
-            .h(px(26.))
+            .h(px(28.))
             .px(px(8.))
-            .text_size(px(12.))
             .on_click(move |_, window, cx| on_add_files(&(), window, cx)),
         )
         .child(
@@ -289,9 +289,8 @@ fn render_add_buttons(
                 ),
                 Some(add_folder_focus),
             )
-            .h(px(26.))
+            .h(px(28.))
             .px(px(8.))
-            .text_size(px(12.))
             .on_click(move |_, window, cx| on_add_folder(&(), window, cx)),
         )
 }
@@ -307,8 +306,8 @@ fn render_add_buttons(
 pub fn render_card1_top_bar(props: Card1TopBarProps<'_>) -> Div {
     let t = props.theme;
     let logo = render_logo_mark(t, props.app_logo);
-    let compact_add = props.card1_width < 520.0;
-    let show_subtitle = props.card1_width >= 560.0;
+    let compact_add = props.card1_width < 540.0;
+    let show_subtitle = props.card1_width >= 580.0;
 
     let brand = div()
         .flex()
@@ -323,7 +322,8 @@ pub fn render_card1_top_bar(props: Card1TopBarProps<'_>) -> Div {
             div()
                 .font_family(FONT_UI)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(13.5))
+                .text_size(px(TEXT_BODY))
+                .line_height(px(LINE_HEIGHT_BODY))
                 .text_color(t.text_primary)
                 .whitespace_nowrap()
                 .child(if show_subtitle {
@@ -367,8 +367,8 @@ pub fn render_card1_top_bar(props: Card1TopBarProps<'_>) -> Div {
                         .flex_shrink(1.0)
                         .font_family(FONT_UI)
                         .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(12.))
-                        .line_height(px(16.))
+                        .text_size(px(TEXT_BODY))
+                        .line_height(px(LINE_HEIGHT_BODY))
                         .text_color(t.text_primary)
                         .text_ellipsis()
                         .child(props.active_filename.to_string()),
@@ -376,11 +376,11 @@ pub fn render_card1_top_bar(props: Card1TopBarProps<'_>) -> Div {
                 .child(
                     div()
                         .flex_none()
-                        .font_family(FONT_NUMERIC)
+                        .font_family(FONT_NUM)
                         .font_features(tabular_nums())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(12.))
-                        .line_height(px(16.))
+                        .text_size(px(TEXT_CONTROL))
+                        .line_height(px(LINE_HEIGHT_CONTROL))
                         .text_color(t.text_muted)
                         .whitespace_nowrap()
                         .child(props.active_size_summary.to_string()),

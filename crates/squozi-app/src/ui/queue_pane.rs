@@ -11,15 +11,16 @@ use squozi_core::QueueViewMode;
 use crate::mock_data::MockQueueRow;
 use crate::ui::UiCallback;
 use crate::ui::icons::Icon;
-use crate::ui::primitives::{ButtonKind, button, mono_badge};
+use crate::ui::primitives::{ButtonKind, badge, button};
 use crate::ui::theme::{
-    FONT_NUMERIC, FONT_UI, RADIUS_BADGE, RADIUS_CONTROL, RADIUS_ITEM, Theme, tabular_nums,
+    FONT_NUM, FONT_UI, LINE_HEIGHT_BODY, LINE_HEIGHT_MICRO, RADIUS_BADGE, RADIUS_CONTROL,
+    RADIUS_ITEM, TEXT_BODY, TEXT_CONTROL, TEXT_MICRO, TEXT_SECTION, Theme, tabular_nums,
     transparent, with_alpha,
 };
 
 const QUEUE_FOOTER_HEIGHT: f32 = 40.0;
-const CARD_ROW_HEIGHT: f32 = 58.0;
-const COMPACT_ROW_HEIGHT: f32 = 35.0;
+const CARD_ROW_HEIGHT: f32 = 60.0;
+const COMPACT_ROW_HEIGHT: f32 = 36.0;
 
 pub struct QueuePaneProps<'a> {
     pub theme: &'a Theme,
@@ -53,7 +54,7 @@ pub fn render_queue_pane(props: QueuePaneProps<'_>) -> Div {
                 div()
                     .font_family(FONT_UI)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(14.))
+                    .text_size(px(TEXT_SECTION))
                     .text_color(t.text_primary)
                     .child("Queue cleared"),
             )
@@ -61,7 +62,7 @@ pub fn render_queue_pane(props: QueuePaneProps<'_>) -> Div {
                 div()
                     .font_family(FONT_UI)
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.))
+                    .text_size(px(TEXT_CONTROL))
                     .text_color(t.text_muted)
                     .text_center()
                     .child("Click Restore in the header to reload 300 mock items"),
@@ -101,10 +102,10 @@ pub fn render_queue_pane(props: QueuePaneProps<'_>) -> Div {
         .into_any_element()
     };
 
-    let count_label = if total_count == 1 {
-        "1 image".to_string()
+    let count_suffix = if total_count == 1 {
+        " image"
     } else {
-        format!("{total_count} images")
+        " images"
     };
 
     let footer = div()
@@ -119,13 +120,20 @@ pub fn render_queue_pane(props: QueuePaneProps<'_>) -> Div {
         .bg(transparent())
         .child(
             div()
-                .font_family(FONT_NUMERIC)
-                .font_features(tabular_nums())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(11.5))
+                .flex()
+                .flex_row()
+                .items_center()
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(TEXT_CONTROL))
                 .text_color(t.text_muted)
                 .whitespace_nowrap()
-                .child(count_label),
+                .child(
+                    div()
+                        .font_family(FONT_NUM)
+                        .font_features(tabular_nums())
+                        .child(total_count.to_string()),
+                )
+                .child(div().font_family(FONT_UI).child(count_suffix)),
         )
         .child(
             button(
@@ -136,9 +144,8 @@ pub fn render_queue_pane(props: QueuePaneProps<'_>) -> Div {
                 Some("Output".into()),
                 Some(props.output_folder_focus),
             )
-            .h(px(26.))
+            .h(px(28.))
             .px(px(8.))
-            .text_size(px(11.5))
             .on_click(move |_, window, cx| on_open_output_folder(&(), window, cx)),
         );
 
@@ -200,7 +207,7 @@ fn render_queue_row(
         .flex_row()
         .items_center()
         .w_full()
-        .h(px(if is_card { 52.0 } else { 30.0 }))
+        .h(px(if is_card { 54.0 } else { 32.0 }))
         .px(px(10.))
         .gap(px(if is_card { 10.0 } else { 8.0 }))
         .rounded(px(if is_card { RADIUS_ITEM } else { RADIUS_CONTROL }))
@@ -248,25 +255,22 @@ fn render_queue_row(
                     .flex_1()
                     .min_w_0()
                     .font_family(FONT_UI)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(12.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(TEXT_BODY))
+                    .line_height(px(LINE_HEIGHT_BODY))
                     .text_color(t.text_primary)
                     .text_ellipsis()
                     .child(row.filename.clone()),
             );
         if !row.conversion_badge.is_empty() {
-            top_line = top_line.child(
-                mono_badge(
-                    t,
-                    row.conversion_badge.clone(),
-                    t.text_secondary,
-                    t.surface_subtle,
-                    true,
-                )
-                .h(px(16.))
-                .px(px(5.))
-                .text_size(px(10.)),
-            );
+            top_line = top_line.child(badge(
+                t,
+                row.conversion_badge.clone(),
+                t.text_secondary,
+                t.surface_subtle,
+                true,
+                false,
+            ));
         }
 
         let bottom_line = div()
@@ -280,20 +284,24 @@ fn render_queue_row(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .font_family(FONT_NUMERIC)
+                    .font_family(FONT_NUM)
                     .font_features(tabular_nums())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(10.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(TEXT_MICRO))
+                    .line_height(px(LINE_HEIGHT_MICRO))
                     .text_color(t.text_secondary)
+                    .whitespace_nowrap()
                     .text_ellipsis()
                     .child(row.size_summary.clone()),
             )
-            .child(
-                mono_badge(t, row.delta_label.clone(), delta_fg, delta_bg, false)
-                    .h(px(16.))
-                    .px(px(5.))
-                    .text_size(px(10.)),
-            );
+            .child(badge(
+                t,
+                row.delta_label.clone(),
+                delta_fg,
+                delta_bg,
+                false,
+                !row.is_optimized,
+            ));
 
         inner = inner.child(
             div()
@@ -302,7 +310,7 @@ fn render_queue_row(
                 .flex()
                 .flex_col()
                 .justify_center()
-                .gap(px(3.))
+                .gap(px(2.))
                 .child(top_line)
                 .child(bottom_line),
         );
@@ -313,18 +321,21 @@ fn render_queue_row(
                     .flex_1()
                     .min_w_0()
                     .font_family(FONT_UI)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(11.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(TEXT_BODY))
+                    .line_height(px(LINE_HEIGHT_BODY))
                     .text_color(t.text_primary)
                     .text_ellipsis()
                     .child(row.filename.clone()),
             )
-            .child(
-                mono_badge(t, row.delta_label.clone(), delta_fg, delta_bg, false)
-                    .h(px(16.))
-                    .px(px(5.))
-                    .text_size(px(10.)),
-            );
+            .child(badge(
+                t,
+                row.delta_label.clone(),
+                delta_fg,
+                delta_bg,
+                false,
+                !row.is_optimized,
+            ));
     }
 
     let mut wrapper = div()

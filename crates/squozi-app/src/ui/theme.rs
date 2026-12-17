@@ -8,8 +8,36 @@ use std::sync::Arc;
 use gpui::{FontFeatures, Rgba, linear_color_stop, linear_gradient, rgb_to_hsla};
 use squozi_core::{AccentColor, CanvasTone, GlassParams, ResolvedTheme, RgbaColor, SurfacePalette};
 
-pub const FONT_UI: &str = "Inter";
-pub const FONT_NUMERIC: &str = "Inter";
+/// Primary UI font family (`Geist` static 400/500/600/700) for all UI labels, titles,
+/// filenames, buttons, descriptions, and text badges.
+pub const FONT_UI: &str = "Geist";
+/// Numeric/metric font family (`Inter` static 400/500/600/700 with `tnum`) for file sizes,
+/// deltas, savings percentages, counts, zoom readouts, and system metrics.
+pub const FONT_NUM: &str = "Inter";
+
+/// Locked Desktop Utility typography scale in integer logical px for crisp 100% DPI
+/// (Brief #01-GPUI.10: `11 / 12 / 13 / 16 / 20px`).
+/// - `TEXT_MICRO` (`11px`): format/status/savings badges, uppercase overlines, queue file sizes.
+/// - `TEXT_CONTROL` (`12px`): toolbar buttons, segmented controls, preview pills, helper/footer/status text.
+/// - `TEXT_BODY` (`13px`): queue filenames, form labels, Card 2 group headers, top bar title/filename, primary CTA.
+/// - `TEXT_SECTION` (`16px`, SemiBold 600): settings headings, modal titles, empty-state titles.
+/// - `TEXT_DISPLAY` (`20px`, SemiBold 600): About dialog hero title.
+pub const TEXT_MICRO: f32 = 11.0;
+pub const TEXT_CONTROL: f32 = 12.0;
+pub const TEXT_BODY: f32 = 13.0;
+pub const TEXT_SECTION: f32 = 16.0;
+#[allow(dead_code)]
+pub const TEXT_DISPLAY: f32 = 20.0;
+
+/// Matching integer line heights in logical px.
+pub const LINE_HEIGHT_MICRO: f32 = 14.0;
+#[allow(dead_code)]
+pub const LINE_HEIGHT_CONTROL: f32 = 16.0;
+pub const LINE_HEIGHT_BODY: f32 = 18.0;
+#[allow(dead_code)]
+pub const LINE_HEIGHT_SECTION: f32 = 22.0;
+#[allow(dead_code)]
+pub const LINE_HEIGHT_DISPLAY: f32 = 26.0;
 
 /// OpenType tabular numerals (`tnum=1`) so numeric readouts align cleanly in `Inter`.
 #[must_use]

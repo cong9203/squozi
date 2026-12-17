@@ -33,7 +33,7 @@ use crate::ui::prototype_controls::{
     CARD2_WIDTH, PrototypeControlsProps, render_prototype_controls,
 };
 use crate::ui::queue_pane::{QueuePaneProps, render_queue_pane};
-use crate::ui::theme::{CARD_SMOOTHING, FONT_UI, RADIUS_CARD, Theme, transparent};
+use crate::ui::theme::{CARD_SMOOTHING, FONT_UI, RADIUS_CARD, TEXT_SECTION, Theme, transparent};
 use crate::ui::titlebar::{CARD2_TOP_BAR_HEIGHT, Card1TopBarProps, render_card1_top_bar};
 use crate::ui::{FocusNext, FocusPrevious, TogglePreview, ToggleQueue};
 
@@ -505,8 +505,8 @@ impl Render for WorkspaceView {
             on_set_view_mode: Box::new(cx.listener(|this, mode, _, cx| {
                 this.queue_view_mode = *mode;
                 this.action_hint = match mode {
-                    QueueViewMode::Card => "Queue switched to Card View (64px)".to_string(),
-                    QueueViewMode::Compact => "Queue switched to Compact List (38px)".to_string(),
+                    QueueViewMode::Card => "Queue switched to Card View (60px)".to_string(),
+                    QueueViewMode::Compact => "Queue switched to Compact List (36px)".to_string(),
                 };
                 cx.notify();
             })),
@@ -738,7 +738,7 @@ impl Render for WorkspaceView {
                                 div()
                                     .font_family(FONT_UI)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(13.5))
+                                    .text_size(px(TEXT_SECTION))
                                     .text_color(theme.text_primary)
                                     .child("Drop files or folders to inspect OS Drag & Drop"),
                             ),

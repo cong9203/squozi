@@ -11,7 +11,8 @@ use gpui::{
 
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{
-    FONT_NUMERIC, FONT_UI, RADIUS_BADGE, RADIUS_CONTROL, Theme, tabular_nums, transparent,
+    FONT_NUM, FONT_UI, RADIUS_BADGE, RADIUS_CONTROL, TEXT_BODY, TEXT_CONTROL, TEXT_MICRO, Theme,
+    tabular_nums, transparent,
 };
 
 /// Width of the reserved (often transparent) control border / focus ring.
@@ -87,8 +88,12 @@ pub fn button(
         .bg(bg)
         .text_color(fg)
         .font_family(FONT_UI)
-        .text_size(px(12.5))
-        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(if primary { TEXT_BODY } else { TEXT_CONTROL }))
+        .font_weight(if primary {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(move |s| {
@@ -167,11 +172,11 @@ pub fn segment_option(
             transparent()
         })
         .font_family(FONT_UI)
-        .text_size(px(12.5))
+        .text_size(px(TEXT_CONTROL))
         .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
             FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
         })
         .text_color(if selected {
             t.text_primary
@@ -281,30 +286,34 @@ pub fn hairline(t: &Theme) -> Div {
     div().w_full().h(px(1.)).flex_none().bg(t.border_hairline)
 }
 
-/// Small tabular `Inter` badge (counts, conversions).
+/// Compact `11px` Medium badge (`FONT_UI` for text/format/status, `FONT_NUM` + `tnum` for numeric deltas).
 #[must_use]
-pub fn mono_badge(
+pub fn badge(
     t: &Theme,
     text: impl Into<SharedString>,
     fg: Rgba,
     bg: Rgba,
     bordered: bool,
+    numeric: bool,
 ) -> Div {
     let mut el = div()
         .flex()
         .items_center()
         .flex_none()
         .h(px(18.))
-        .px(px(6.))
+        .px(px(5.))
         .rounded(px(RADIUS_BADGE))
         .bg(bg)
         .text_color(fg)
-        .font_family(FONT_NUMERIC)
-        .font_features(tabular_nums())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(TEXT_MICRO))
         .whitespace_nowrap()
         .child(text.into());
+    el = if numeric {
+        el.font_family(FONT_NUM).font_features(tabular_nums())
+    } else {
+        el.font_family(FONT_UI)
+    };
     if bordered {
         el = el.border_1().border_color(t.border_hairline);
     }

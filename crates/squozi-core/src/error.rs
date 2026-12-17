@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-/// Typed domain and platform errors for Squozi.
+/// Typed domain, imaging, metadata, and platform errors for Squozi.
 #[derive(Debug, Error)]
 pub enum SquoziError {
     /// Failed to initialize or select the UI backend/renderer.
@@ -22,4 +22,35 @@ pub enum SquoziError {
     /// Failed to load or decode an embedded or on-disk asset.
     #[error("asset error: {0}")]
     Asset(String),
+
+    /// Input buffer is empty (0 bytes).
+    #[error("input image is empty (0 bytes)")]
+    EmptyInput,
+
+    /// Input buffer is truncated before a complete header or required data.
+    #[error("input image is truncated or incomplete")]
+    TruncatedInput,
+
+    /// Input magic bytes do not match a supported image format.
+    #[error("unsupported image format: {0}")]
+    UnsupportedFormat(String),
+
+    /// Failed to decode or normalize pixel data from the input stream.
+    #[error("failed to decode image: {0}")]
+    Decode(String),
+
+    /// Failed to encode or optimize the output image.
+    #[error("failed to encode image: {0}")]
+    Encode(String),
+
+    /// Malformed or invalid EXIF/TIFF/XMP/ICC metadata container.
+    #[error("metadata processing error: {0}")]
+    Metadata(String),
+
+    /// Cooperative cancellation was triggered via `AtomicBool`.
+    #[error("operation cancelled")]
+    Cancelled,
 }
+
+/// Alias for [`SquoziError`] used across the imaging and core pipeline APIs.
+pub type CoreError = SquoziError;

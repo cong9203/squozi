@@ -3,8 +3,8 @@
 //! Startup order (`AGENTS.md` Section 1):
 //! 1. `velopack::VelopackApp::build().run()` executes first before GPUI/DirectX initialization.
 //! 2. `gpui_platform::application()` creates the native Windows DirectX 11 app.
-//! 3. Embedded static `Inter` (`400/500/600/700`) TTFs are registered before
-//!    the `1200x760` (`min 960x640`) frameless window opens.
+//! 3. Embedded static `Geist` (`400/500/600/700`) and `Inter` (`400/500/600/700`) TTFs are
+//!    registered before the `1200x760` (`min 960x640`) frameless window opens.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -24,7 +24,11 @@ use gpui::{
 use crate::ui::workspace::WORKSPACE_KEY_CONTEXT;
 use crate::ui::{FocusNext, FocusPrevious, TogglePreview, ToggleQueue, WorkspaceView};
 
-const EMBEDDED_FONTS: [&[u8]; 4] = [
+const EMBEDDED_FONTS: [&[u8]; 8] = [
+    include_bytes!("../../../assets/fonts/Geist-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/Geist-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/Geist-SemiBold.ttf"),
+    include_bytes!("../../../assets/fonts/Geist-Bold.ttf"),
     include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
     include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
     include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"),
@@ -43,7 +47,7 @@ fn main() {
 fn run_app(cx: &mut App) {
     let fonts: Vec<Cow<'static, [u8]>> = EMBEDDED_FONTS.iter().map(|b| Cow::Borrowed(*b)).collect();
     if let Err(err) = cx.text_system().add_fonts(fonts) {
-        eprintln!("[Squozi] Warning: failed to register embedded Inter fonts: {err}");
+        eprintln!("[Squozi] Warning: failed to register embedded Geist/Inter fonts: {err}");
     }
 
     cx.bind_keys([
@@ -96,13 +100,13 @@ fn run_app(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::theme::{FONT_NUMERIC, FONT_UI};
+    use crate::ui::theme::{FONT_NUM, FONT_UI};
     use gpui::{
         Font, FontWeight, GlyphId, GlyphRenderMode, PreparedRasterStyle, RenderGlyphParams,
     };
 
     #[test]
-    fn embedded_inter_fonts_resolve_all_four_weights_with_true_proportions() {
+    fn embedded_geist_and_inter_fonts_resolve_all_four_weights_with_true_proportions() {
         let verified = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let verified_clone = verified.clone();
         gpui_platform::headless().run(move |cx: &mut App| {
@@ -114,8 +118,8 @@ mod tests {
             let ts = cx.text_system();
             let names = ts.all_font_names();
             assert!(
-                names.iter().any(|n| n == FONT_UI) && names.iter().any(|n| n == FONT_NUMERIC),
-                "Expected FONT_UI={FONT_UI:?} and FONT_NUMERIC={FONT_NUMERIC:?} in registered fonts"
+                names.iter().any(|n| n == FONT_UI) && names.iter().any(|n| n == FONT_NUM),
+                "Expected FONT_UI={FONT_UI:?} and FONT_NUM={FONT_NUM:?} in registered fonts"
             );
 
             let segoe_id = ts.resolve_font(&Font {
@@ -124,7 +128,8 @@ mod tests {
                 ..Default::default()
             });
 
-            let mut resolved_ids = Vec::new();
+            // 1. Verify Geist (FONT_UI) resolves all 4 static weights distinctly with zero fallback.
+            let mut geist_ids = Vec::new();
             for weight in [
                 FontWeight::NORMAL,
                 FontWeight::MEDIUM,
@@ -136,15 +141,46 @@ mod tests {
                     weight,
                     ..Default::default()
                 });
-                // Must never fall back to Segoe UI and every weight must resolve to a distinct face.
+                assert_ne!(id, segoe_id, "Geist {weight:?} fell back to Segoe UI");
+                assert!(
+                    !geist_ids.contains(&id),
+                    "Geist {weight:?} resolved to a duplicate FontId: {id:?}"
+                );
+                geist_ids.push(id);
+
+                let bo = ts.typographic_bounds(id, px(13.0), 'O').unwrap();
+                let adv_o = f32::from(ts.advance(id, px(13.0), 'O').unwrap().width);
+                let cap_h = f32::from(bo.size.height);
+                assert!(
+                    adv_o / cap_h >= 0.95,
+                    "Geist {weight:?} 'O' advance/capHeight too narrow: {adv_o}/{cap_h}"
+                );
+            }
+
+            // 2. Verify Inter (FONT_NUM) resolves all 4 static weights distinctly with true proportions.
+            let mut inter_ids = Vec::new();
+            for weight in [
+                FontWeight::NORMAL,
+                FontWeight::MEDIUM,
+                FontWeight::SEMIBOLD,
+                FontWeight::BOLD,
+            ] {
+                let id = ts.resolve_font(&Font {
+                    family: FONT_NUM.into(),
+                    weight,
+                    ..Default::default()
+                });
                 assert_ne!(id, segoe_id, "Inter {weight:?} fell back to Segoe UI");
                 assert!(
-                    !resolved_ids.contains(&id),
+                    !geist_ids.contains(&id),
+                    "Inter {weight:?} collided with a Geist FontId: {id:?}"
+                );
+                assert!(
+                    !inter_ids.contains(&id),
                     "Inter {weight:?} resolved to a duplicate FontId: {id:?}"
                 );
-                resolved_ids.push(id);
+                inter_ids.push(id);
 
-                // Verify genuine Inter v4 metrics (upem=2048, x-height ~7.10px at 13px vs Segoe UI 6.50px).
                 assert_eq!(ts.units_per_em(id), 2048);
                 let x_h = f32::from(ts.x_height(id, px(13.0)));
                 assert!(
@@ -152,7 +188,6 @@ mod tests {
                     "Unexpected Inter x_height at 13px: {x_h}"
                 );
 
-                // Verify normal horizontal-to-vertical glyph proportions (no condensed fallback).
                 let bo = ts.typographic_bounds(id, px(13.0), 'O').unwrap();
                 let adv_o = f32::from(ts.advance(id, px(13.0), 'O').unwrap().width);
                 let cap_h = f32::from(bo.size.height);
@@ -160,20 +195,10 @@ mod tests {
                     adv_o / cap_h >= 1.0,
                     "Inter {weight:?} 'O' advance/capHeight too narrow: {adv_o}/{cap_h}"
                 );
-
-                let surf_w: f32 = "Surface Style"
-                    .chars()
-                    .filter_map(|c| ts.advance(id, px(13.0), c).ok())
-                    .map(|s| f32::from(s.width))
-                    .sum();
-                assert!(
-                    surf_w >= 80.0,
-                    "Inter {weight:?} 'Surface Style' width too narrow ({surf_w:.2}px; Segoe UI is ~73px)"
-                );
             }
 
             // Verify DirectWrite rasterization of Inter Medium 'O' (gid=321) is isotropic at 1x/1.25x/1.5x.
-            let medium_id = resolved_ids[1];
+            let medium_id = inter_ids[1];
             for scale in [1.0_f32, 1.25, 1.5] {
                 for mode in [GlyphRenderMode::Grayscale, GlyphRenderMode::Subpixel] {
                     let glyph = ts

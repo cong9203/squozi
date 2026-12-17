@@ -6,5 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+enough.workspace = true
+heifer.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png", "bmp"] }
+img-parts.workspace = true
+kamadak-exif.workspace = true
+mozjpeg-rs.workspace = true
+oxipng.workspace = true
+png.workspace = true
+quantizr.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+webp.workspace = true
+zune-jpeg.workspace = true
